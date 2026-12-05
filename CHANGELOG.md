@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The stalled-model-check budget test no longer flakily fails when the whole
+  suite runs on a loaded machine: it asserts check overlap and give-up time
+  at the stalling server instead of wall-clock totals, keeping the parallel
+  2s budget regression guard (#48).
+
 ### Changed
 
 - `README.md` and `README.zh-CN.md` now link to the docs site as the sole

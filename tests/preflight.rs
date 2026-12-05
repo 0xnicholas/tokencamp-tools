@@ -215,9 +215,34 @@ fn a_stalled_model_check_gives_up_within_the_budget_and_continues() {
         elapsed >= Duration::from_millis(1_500),
         "the check must actually wait for the timeout: {elapsed:?}"
     );
+    // The model checks must share the 2s budget in parallel (SPEC DR-12).
+    // Assert behavior at the server instead of wall-clock totals: parallel
+    // checks connect together (a serialized regression would arrive ~2s apart
+    // by construction), and each check gives up within the budget, so the
+    // client closes each connection after roughly the budget, not long after
+    // it. Neither signal can flake on a busy machine (#48).
+    let arrivals = server.arrivals();
     assert!(
-        elapsed < Duration::from_secs(6),
-        "parallel checks must share a roughly 2s budget: {elapsed:?}"
+        arrivals.len() >= 2,
+        "the stalled checks must all reach the server: {} arrivals",
+        arrivals.len()
+    );
+    let spread = *arrivals.last().expect("arrivals") - arrivals[0];
+    assert!(
+        spread < Duration::from_secs(1),
+        "parallel checks must share the budget instead of queueing behind one another: spread {spread:?}"
+    );
+    let lifetimes = server.lifetimes();
+    assert!(
+        lifetimes.len() >= 2,
+        "the client must give up and close the stalled checks: {} of {} closed",
+        lifetimes.len(),
+        arrivals.len()
+    );
+    let slowest = lifetimes.iter().copied().max().expect("lifetimes");
+    assert!(
+        slowest < Duration::from_secs(4),
+        "each check must give up within the shared 2s budget: slowest held for {slowest:?}"
     );
     assert!(
         stderr(&output).contains("model_check_failed"),

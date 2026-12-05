@@ -17,7 +17,7 @@ use std::process::Command as StdCommand;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
@@ -318,6 +318,8 @@ pub struct StallingServer {
     addr: SocketAddr,
     shutdown: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
+    arrivals: Arc<Mutex<Vec<Instant>>>,
+    lifetimes: Arc<Mutex<Vec<Duration>>>,
 }
 
 impl StallingServer {
@@ -329,15 +331,61 @@ impl StallingServer {
         let addr = listener.local_addr().expect("stalling server address");
         let shutdown = Arc::new(AtomicBool::new(false));
         let thread_shutdown = Arc::clone(&shutdown);
+        let arrivals = Arc::new(Mutex::new(Vec::new()));
+        let thread_arrivals = Arc::clone(&arrivals);
+        let lifetimes = Arc::new(Mutex::new(Vec::new()));
+        let thread_lifetimes = Arc::clone(&lifetimes);
         let handle = thread::spawn(move || {
-            let mut held = Vec::new();
+            let mut live: Vec<(Instant, TcpStream)> = Vec::new();
             while !thread_shutdown.load(Ordering::Relaxed) {
+                let mut accepted = false;
                 match listener.accept() {
-                    Ok((stream, _)) => held.push(stream),
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(5));
+                    Ok((stream, _)) => {
+                        // Drop's shutdown waker also connects; skip it so the
+                        // recorded arrivals stay honest.
+                        if !thread_shutdown.load(Ordering::Relaxed) {
+                            let arrived = Instant::now();
+                            thread_arrivals
+                                .lock()
+                                .expect("stalling server arrivals")
+                                .push(arrived);
+                            stream
+                                .set_nonblocking(true)
+                                .expect("make stalling connection nonblocking");
+                            live.push((arrived, stream));
+                            accepted = true;
+                        }
                     }
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
                     Err(_) => break,
+                }
+                // Reap connections the client closed (its check gave up) and
+                // record how long each stayed open. Drain before checking:
+                // peek alone still reports buffered request bytes after FIN.
+                let now = Instant::now();
+                let mut closed = Vec::new();
+                live.retain_mut(|(arrived, stream)| {
+                    let alive = loop {
+                        match stream.read(&mut [0u8; 4096]) {
+                            Ok(0) => break false,
+                            Ok(_) => {}
+                            Err(error) if error.kind() == io::ErrorKind::WouldBlock => break true,
+                            Err(_) => break false,
+                        }
+                    };
+                    if !alive {
+                        closed.push(now - *arrived);
+                    }
+                    alive
+                });
+                if !closed.is_empty() {
+                    thread_lifetimes
+                        .lock()
+                        .expect("stalling server lifetimes")
+                        .extend(closed);
+                }
+                if !accepted {
+                    thread::sleep(Duration::from_millis(5));
                 }
             }
         });
@@ -346,11 +394,30 @@ impl StallingServer {
             addr,
             shutdown,
             handle: Some(handle),
+            arrivals,
+            lifetimes,
         }
     }
 
     pub fn url(&self) -> String {
         format!("http://{}", self.addr)
+    }
+
+    /// When each connection was accepted, in arrival order.
+    pub fn arrivals(&self) -> Vec<Instant> {
+        self.arrivals
+            .lock()
+            .expect("stalling server arrivals")
+            .clone()
+    }
+
+    /// How long each client-closed connection stayed open, in close order.
+    /// Connections still held open by the client are not included yet.
+    pub fn lifetimes(&self) -> Vec<Duration> {
+        self.lifetimes
+            .lock()
+            .expect("stalling server lifetimes")
+            .clone()
     }
 }
 
