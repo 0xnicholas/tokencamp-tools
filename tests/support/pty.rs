@@ -5,8 +5,22 @@ use std::io::{self, Read, Write};
 use std::os::fd::{FromRawFd, RawFd};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+
+/// How long a single PTY interaction (awaiting text, or waiting for exit) may
+/// take before the test gives up and fails.
+///
+/// The budget only guards against real hangs; the tests assert behavior (step
+/// text order, exit codes), never wall-clock time. A healthy run needs well
+/// under a second idle and a few seconds while the whole suite runs in
+/// parallel, so the budget is deliberately generous: scheduling and fork/exec
+/// storms on a busy machine must not turn into a flaky failure, while an
+/// actual hang still fails well within a minute (#49).
+const STEP_BUDGET: Duration = Duration::from_secs(30);
+
+/// How long the reader thread may take to observe EOF once the child is gone.
+const READER_DRAIN_BUDGET: Duration = Duration::from_secs(5);
 
 pub struct PtyStep {
     pub await_text: &'static str,
@@ -18,6 +32,20 @@ pub struct PtyOutput {
     pub output: String,
 }
 
+/// Kills and reaps the child on every exit path, including the `wait_for`
+/// panic path, so a failing PTY test can never leak an orphaned `tcamp` or
+/// harness process still holding the PTY slave side (#49). Killing the child
+/// also closes the slave descriptors, which is what lets the reader thread see
+/// EOF and finish instead of spinning forever on the master.
+struct ChildGuard(std::process::Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 pub fn run_pty(mut command: Command, steps: &[PtyStep]) -> PtyOutput {
     let (master, slave) = open_pty();
     let slave = unsafe { File::from_raw_fd(slave) };
@@ -26,7 +54,7 @@ pub fn run_pty(mut command: Command, steps: &[PtyStep]) -> PtyOutput {
         .stdout(Stdio::from(slave.try_clone().expect("clone pty slave")))
         .stderr(Stdio::from(slave));
 
-    let mut child = command.spawn().expect("spawn command on a pty");
+    let mut child = ChildGuard(command.spawn().expect("spawn command on a pty"));
     drop(command);
     let mut reader = unsafe { File::from_raw_fd(master) };
     let writer_fd = unsafe { libc::dup(master) };
@@ -52,16 +80,16 @@ pub fn run_pty(mut command: Command, steps: &[PtyStep]) -> PtyOutput {
 
     let mut cursor = 0;
     for step in steps {
-        cursor = wait_for(&buffer, step.await_text, cursor, Duration::from_secs(10));
+        cursor = wait_for(&buffer, step.await_text, cursor, STEP_BUDGET);
         writer
             .write_all(step.send.as_bytes())
             .expect("write pty input");
         writer.flush().expect("flush pty input");
     }
 
-    let status = wait_for_exit(&mut child, Duration::from_secs(10));
+    let status = wait_for_exit(&mut child.0, STEP_BUDGET);
     drop(writer);
-    reader_thread.join().expect("join pty reader");
+    join_reader(reader_thread, &buffer);
     let output = String::from_utf8_lossy(&buffer.lock().expect("pty buffer lock")).into_owned();
 
     PtyOutput { status, output }
@@ -95,6 +123,28 @@ fn wait_for_exit(child: &mut std::process::Child, timeout: Duration) -> Option<E
         }
         thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// Joins the reader thread within `READER_DRAIN_BUDGET`. The child is dead by
+/// the time this runs (reaped or killed), so the PTY slave side is closed and
+/// the reader normally hits EOF immediately. If it has not, some process
+/// outside this test still holds a slave descriptor — fail loudly (bounded,
+/// with the transcript so far) rather than hang the suite or silently return
+/// truncated output (#49).
+fn join_reader(handle: JoinHandle<()>, buffer: &Arc<Mutex<Vec<u8>>>) {
+    let deadline = Instant::now() + READER_DRAIN_BUDGET;
+    while !handle.is_finished() {
+        if Instant::now() >= deadline {
+            let snapshot = buffer.lock().expect("pty buffer lock");
+            let text = String::from_utf8_lossy(&snapshot);
+            panic!(
+                "pty reader did not observe EOF within {READER_DRAIN_BUDGET:?}; \
+                 a stray process may still hold the pty; output so far: {text:?}"
+            );
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    handle.join().expect("join pty reader");
 }
 
 fn open_pty() -> (RawFd, RawFd) {

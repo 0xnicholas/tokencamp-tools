@@ -13,6 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   suite runs on a loaded machine: it asserts check overlap and give-up time
   at the stalling server instead of wall-clock totals, keeping the parallel
   2s budget regression guard (#48).
+- The PTY tests (`auth_tty`, `cli_tty`, `config_tty`, `uninstall_tty`,
+  `doctor`) no longer flakily time out under full-suite load: each PTY
+  interaction waits on a generous 30s hang guard instead of a tight 10s
+  window, and the PTY helper now kills and reaps the child on every exit
+  path (including the wait-timeout panic path), so failing runs can no
+  longer leak orphaned `tcamp`/harness processes or hang the reader thread
+  (#49).
 
 ### Changed
 
