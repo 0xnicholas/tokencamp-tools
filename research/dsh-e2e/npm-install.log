@@ -1,0 +1,9 @@
+npm warn deprecated node-domexception@1.0.0: Use your platform's native DOMException instead
+
+added 652 packages in 2m
+
+72 packages are looking for funding
+  run `npm fund` for details
+real 140.69
+user 32.98
+sys 29.87

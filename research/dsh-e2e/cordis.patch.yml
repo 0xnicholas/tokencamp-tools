@@ -1,0 +1,71 @@
+# tcamp-managed patch layer (wayfinder ticket #42 E2E run).
+# Contract: research/dsh-adapter.md §2 (#38). E2E deviation: baseURL points at
+# the local tokencamp-pro gateway (http://127.0.0.1:3005/v1) instead of the
+# contract default https://api.tokencamp.com/v1, because this run uses a key
+# minted on the local dev database.
+- id: llm-pi-ai
+  config:
+    providers:
+      tokencamp:
+        displayName: Tokencamp
+        api: openai-completions
+        baseURL: http://127.0.0.1:3010/v1
+        apiKeyEnv: TOKENCAMP_API_KEY
+        reasoning: high
+        compat:
+          supportsStore: false
+          supportsDeveloperRole: false
+          maxTokensField: max_tokens
+        models:
+          - id: deepseek/deepseek-v4.1-flash
+            name: DeepSeek V4.1 Flash
+            contextWindow: 1048576
+            maxTokens: 32768
+            input: [ text, image ]
+            reasoningEfforts:
+              off:
+              high: high
+              max: max
+            compat:
+              thinkingFormat: deepseek
+              requiresReasoningContentOnAssistantMessages: true
+          - id: deepseek/deepseek-v4-pro
+            name: DeepSeek V4 Pro
+            contextWindow: 1048576
+            maxTokens: 32768
+            input: [ text ]
+            reasoningEfforts:
+              off:
+              high: high
+              max: max
+            compat:
+              thinkingFormat: deepseek
+              requiresReasoningContentOnAssistantMessages: true
+          - id: zhipu/glm-5.3
+            name: GLM-5.3
+            contextWindow: 1048576
+            maxTokens: 32768
+            input: [ text ]
+          - id: zhipu/glm-5.3-flash
+            name: GLM-5.3 Flash
+            contextWindow: 1048576
+            maxTokens: 32768
+            input: [ text, image ]
+          - id: kimi/kimi-k2.7-code
+            name: Kimi K2.7 Code
+            contextWindow: 262144
+            maxTokens: 32768
+            input: [ text ]
+          - id: tokencamp/auto
+            name: Tokencamp Auto
+            contextWindow: 200000
+            maxTokens: 8192
+            input: [ text ]
+- id: agent-default-model
+  config:
+    provider: tokencamp
+    model: deepseek/deepseek-v4.1-flash
+- id: ui-settings-general
+  name: "@deepseek-ai/dsh-client-ui-settings-general"
+  config:
+    welcomeNoticeVersion: 2026-09-28.1
