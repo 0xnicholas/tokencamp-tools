@@ -19,8 +19,12 @@ _Avoid_: app、product、utility
 _Avoid_: tokencamp（服务端二进制）、toolkit、wrapper
 
 **Harness**:
-`tcamp` 配置并启动的编码 agent CLI；v1 为 Claude Code、Pi、Kimi Code。
+`tcamp` 配置并启动的编码 agent CLI；v1 为 Claude Code、Pi、Kimi Code，`v0.3` 起新增 DeepSeek Harness（`dsh`，experimental）。
 _Avoid_: agent、client、IDE、coding agent、tool
+
+**Experimental**:
+Harness 的稳定性属性，取值 `experimental`，补集为 `stable`。标记跟随该 Harness 出现在所有列示支持范围的表面（help、`Detected harnesses`、`tcamp codex` hint、status、Doctor、Launch 前提示、README）；不是 Doctor 检查项；满足明确毕业条件后移除。
+_Avoid_: beta、preview（指 `tcamp` 支持级别时）、alpha、实验性
 
 **Adapter**:
 一个 harness 的配置契约与实现单元；一个 harness 恰好一个 adapter。
@@ -78,6 +82,10 @@ _Avoid_: managed block、patch、snippet、owned key
 Claude Code 专用的、整文件归 `tcamp` 所有的 settings 文件。
 _Avoid_: settings file（泛指时）、drop-in、include
 
+**Harness profile**:
+dsh 侧一个命名的配置树，位于 `$DSH_HOME/profiles/<name>/`；`tcamp` 只拥有 `tokencamp` 这一个，并通过其中的 `cordis.patch.yml` 管理配置。必须连称 `Harness profile`，不得省去 `Harness`。
+_Avoid_: profile（单独使用）、named profile、dsh workspace、config directory
+
 **Ownership manifest**:
 与 harness 配置分开保存的所有权记录，记录每个 config target 上哪些 managed entry 归 `tcamp` 所有。
 _Avoid_: registry、state file、ledger（与账本条目混义）
@@ -123,6 +131,22 @@ _Avoid_: health check、diagnose、check
 **Smoke**:
 一次真实 harness 端到端调用，只用于验收/测试，不是 CLI 命令。
 _Avoid_: e2e test、integration test、live test
+
+**Verified version**:
+`tcamp` 用真实 Harness 做过 T2 验收（COMPAT + Smoke）的 Harness 版本，以完整版本字符串（含预发布段）记录在白名单中。dsh 专用，只有“在 / 不在名单”两种状态，没有数值地板与上限；Claude Code / Pi / Kimi Code 仍沿用“tested version”地板措辞。
+_Avoid_: tested version（指 dsh 白名单时）、supported version、minimum version、version floor（指 dsh 时）
+
+**Core path / Non-core capability**:
+核心路径 / 非核心能力，Experimental Harness 发布门禁的两类行为划分：核心路径（Core path）任一失败即硬 NO-GO（不合入 `main`、不打 release tag）；非核心能力（Non-core capability）失败判为条件 GO，须把限制与重验触发条件写入 release note 与 docs。
+_Avoid_: P0 / P1（混指门禁分级时）、must-have / nice-to-have、blocking / non-blocking（脱离门禁语境时）
+
+**Reasoning replay**:
+带 `tools` 的多轮请求把历史 assistant 轮的 `reasoning_content` 原样回传给上游的行为（reasoning replay）；DeepSeek 等模型在开启 thinking 的 tool loop 中依赖该能力。
+_Avoid_: thinking history、chain-of-thought forwarding、reasoning passthrough
+
+**Thinking-disabled tool loop**:
+在线路上被显式关闭 thinking（如请求体带 `thinking: {type: "disabled"}`）的多轮 tool loop（thinking-disabled tool loop），区别于“客户端未声明 thinking”（后者仍可能由上游默认开启 thinking）。
+_Avoid_: non-thinking mode（未显式发送关闭参数时）、plain tool loop、default tool loop
 
 ### 模型
 

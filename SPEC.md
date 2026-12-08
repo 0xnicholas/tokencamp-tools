@@ -2,11 +2,11 @@
 
 本文件是 `tcamp` v1 的实现契约，由实现 effort 的第一步汇编，后续 ticket 以它为准。
 
-- **Part I** 原样汇编自 [#17](https://github.com/0xnicholas/tokencamp-tools/issues/17)（v1 规格：产品、实现决策、测试决策、范围）。
-- **Part II** 汇编自 [#13](https://github.com/0xnicholas/tokencamp-tools/issues/13) 的 resolution comment（验收清单、测试矩阵、smoke 流程、非功能门槛、traceability）。其中 map 流程相关的第 1 节（规格完成条件）与第 10 节（对 map 的影响）不属于实现契约，未收录。
-- **测试矩阵**是 canonical 验收契约，按 #13 原样复制，共 121 行；实现时不得改写行内容。例外：AUTH-15、NFR-04、PKG-08 与 DOC-01..07 按 [#35](https://github.com/0xnicholas/tokencamp-tools/issues/35) 验收条目修订（见 Part II §4）。
+- **Part I** 汇编自 [#17](https://github.com/0xnicholas/tokencamp-tools/issues/17)（v1 规格：产品、实现决策、测试决策、范围）与 [#52](https://github.com/0xnicholas/tokencamp-tools/issues/52)（`v0.3.0` dsh experimental 规格，canonical 来源：map [#37](https://github.com/0xnicholas/tokencamp-tools/issues/37) + [#43](https://github.com/0xnicholas/tokencamp-tools/issues/43) 交接评论）。`v0.2.0` catalog 的“5 → 6”修订随 catalog 票（[#55](https://github.com/0xnicholas/tokencamp-tools/issues/55)）合入。
+- **Part II** 汇编自 [#13](https://github.com/0xnicholas/tokencamp-tools/issues/13) 的 resolution comment（验收清单、测试矩阵、smoke 流程、非功能门槛、traceability），并按 [#52](https://github.com/0xnicholas/tokencamp-tools/issues/52) / [#53](https://github.com/0xnicholas/tokencamp-tools/issues/53) 追加 dsh 验收矩阵行。其中 map 流程相关的第 1 节（规格完成条件）与第 10 节（对 map 的影响）不属于实现契约，未收录。
+- **测试矩阵**是 canonical 验收契约：v1 既有 121 行按 #13 原样复制（例外：AUTH-15、NFR-04、PKG-08 与 DOC-01..07 按 [#35](https://github.com/0xnicholas/tokencamp-tools/issues/35) 修订），`v0.3.0` dsh 新增 34 行（31 行 T1 + 3 行 T2），共 155 行（见 Part II §4）；`v0.1.0` 历史证据与既有“五个模型”行不在 dsh 汇编中改写。
 - **术语**以仓库根 `GLOSSARY.md` 为准；平台词汇按 tokencamp-pro 的 `CONTEXT.md` 复用。
-- **语言约定**：代码、标识符、commit message 用 English；内部设计文档中文；CLI 人类输出 English；README 英文 + `README.zh-CN.md`。
+- **语言约定**：代码、标识符、commit message 用 English；内部设计文档中文；CLI 人类输出 English；README 英文 + `README.zh-CN.md`；中文里的稳定性标记统一写 `（experimental）`，不译成“实验性”。
 - **文档权威**：用户面向事实以 docs 站为唯一权威；`README.md` 与 `README.zh-CN.md` 只做入口、7 项白名单重复与 Security 摘要（见 Implementation Decisions §8）。
 
 # Part I — v1 产品规格（#17）
@@ -136,12 +136,12 @@
 ### 1. 产品形态、命令树与输出契约
 
 - `tcamp` 是 `tokencamp-tools` 的第一件 Tool：单二进制 Rust CLI，单 package（库 + 二进制入口），`edition = "2024"`、`rust-version = "1.85"`、`license = "Apache-2.0"`、初始版本 `0.1.0`；不与 tokencamp-pro 版本联动。
-- 概念模块边界：`cli`（解析、输出、退出码）、`credentials`（Connection / Credential / 验证）、`config`（路径、锁、备份、Ownership manifest、原子写、diff）、`harness/{claude,pi,kimi}`（Config target、Desired state、格式合并、遮蔽检查、Launch 参数）、`doctor`（检查注册与报告）、`errors`（类型化错误到退出码 / JSON）。所有权、锁、备份、原子写、manifest 集中在 `config`，Adapter 不重复实现。
+- 概念模块边界：`cli`（解析、输出、退出码）、`credentials`（Connection / Credential / 验证）、`config`（路径、锁、备份、Ownership manifest、原子写、diff）、`harness/{claude,pi,kimi,dsh}`（Config target、Desired state、格式合并、遮蔽检查、Launch 参数；`dsh` 自 `v0.3.0` 起作为 experimental 加入）、`doctor`（检查注册与报告）、`errors`（类型化错误到退出码 / JSON）。所有权、锁、备份、原子写、manifest 集中在 `config`，Adapter 不重复实现。
 - 命令树：
 
 | 命令 | 主要 flag |
 | --- | --- |
-| `tcamp claude\|pi\|kimi` | `--no-launch` `--dry-run` `--model <id>` `--base-url <url>` `--force` `--yes` `--json` `--no-color` |
+| `tcamp claude\|pi\|kimi\|dsh` | `--no-launch` `--dry-run` `--model <id>` `--base-url <url>` `--force` `--yes` `--json` `--no-color`（`dsh` 为 `v0.3.0` experimental，详见 §4） |
 | `tcamp login` | `--key-stdin` `--no-verify` `--verify` `--force` `--base-url` `--json` |
 | `tcamp logout` | `--all` `--base-url` `--json` |
 | `tcamp status` | `--json` |
@@ -149,13 +149,13 @@
 | `tcamp uninstall` | `--harness <name>`（可重复） `--dry-run` `--yes` `--force` `--json` |
 | `tcamp help [command]` | — |
 
-- 全局：`-h/--help`、`-V/--version`、`-v/--verbose`。`tcamp` 裸跑打印 help 和检测到的 Harness，exit 0。
-- `--json` 与 Launch 互斥：`tcamp claude --json` 是 usage error（exit 2），hint 指向 `--no-launch`。
-- `--` 之后原样透传给 Harness；`--` 之前未知 flag 是 usage error（exit 2），hint 指向 `--`。
+- 全局：`-h/--help`、`-V/--version`、`-v/--verbose`。`tcamp` 裸跑打印 help 和检测到的 Harness（`v0.3.0` 起 `after_help` 与 `Detected harnesses:` 对 `dsh` 带 `(experimental)` 标记），exit 0。
+- `--json` 与 Launch 互斥：`tcamp claude --json` / `tcamp dsh --json` 是 usage error（exit 2），hint 指向 `--no-launch`（dsh 同时提示 `--dry-run --json`）。
+- `--` 之后原样透传给 Harness（dsh 护栏拒绝 `--profile` 与 `--from-default-profile`，见 §4）；`--` 之前未知 flag 是 usage error（exit 2），hint 指向 `--`。
 - 人类模式：进度、提示、确认走 stderr；结果（保存行、Status、dry-run diff）走 stdout。颜色只在 TTY，尊重 `NO_COLOR`、`--no-color`、`TERM=dumb`；无转圈或光标动画。
-- `--json`：stdout 恰好一个 JSON 对象；警告进 `warnings[]`，stderr 只留致命 I/O。成功形状为 `{ok, base_url, key:{masked, source, verified, verified_at}, harnesses:{...}, warnings:[]}`；失败形状为 `{ok:false, error:{code, message, hint, request_id?}}`；`--dry-run --json` 返回 `changes:[{path, action:"create"|"update"|"none", diff}]`，diff 打码。本地固定 code：`missing_key`、`harness_not_found`、`config_conflict`、`config_unreadable`、`network`、`usage`。
-- 退出码：`0` 成功；`1` 运行期失败（网络不可达、超时、401、5xx、写一半 I/O 失败）；`2` 用户可修的前置问题（用法、缺 API key、Harness 未安装且未带 `--no-launch`、Conflict、Config target 损坏、需要确认但无法交互）。Configure 成功后 `exec` Harness；信号、Ctrl-C、退出码都归 Harness。
-- `tcamp codex` exit 2，不写任何 Codex 配置，错误信息说明 Codex 不在 v1 支持范围并指向 README。`opencode`、`env`、`--project`、`--fix`、`--lang` 不进入命令树。
+- `--json`：stdout 恰好一个 JSON 对象；警告进 `warnings[]`，stderr 只留致命 I/O。成功形状为 `{ok, base_url, key:{masked, source, verified, verified_at}, harnesses:{...}, warnings:[]}`；失败形状为 `{ok:false, error:{code, message, hint, request_id?}}`；`--dry-run --json` 返回 `changes:[{path, action:"create"|"update"|"none", diff}]`，diff 打码（dsh 缺失 Harness profile 时另以机器可读条目在 `changes[]` 标明骨架将由 dsh 创建）。本地固定 code：`missing_key`、`harness_not_found`、`config_conflict`、`config_unreadable`、`network`、`usage`。
+- 退出码：`0` 成功；`1` 运行期失败（网络不可达、超时、401、5xx、写一半 I/O 失败）；`2` 用户可修的前置问题（用法、缺 API key、Harness 未安装且未带 `--no-launch`［dsh 目录缺失时 `--no-launch` 同样要求 dsh 与 Node］、Conflict、Config target 损坏、需要确认但无法交互）。Configure 成功后 `exec` Harness；信号、Ctrl-C、退出码都归 Harness。
+- `tcamp codex` exit 2，不写任何 Codex 配置，错误信息说明 Codex 不在 v1 支持范围并指向 README（`v0.3.0` 起 hint 列出 `claude, pi, kimi, and dsh (experimental)`）。`opencode`、`env`、`--project`、`--fix`、`--lang` 不进入命令树。
 - `status` 只做本地检查，不发网络请求；`doctor`、`uninstall` 使用 state board；日常 Configure / Launch 保持安静。
 - CLI 人类输出与 help 用 English；文档中文；v1 不做 i18n 或 `--lang`。
 
@@ -164,7 +164,7 @@
 - v1 只用一个凭据文件：`$XDG_CONFIG_HOME/tokencamp/credentials.toml`，未设置时 `~/.config/tokencamp/credentials.toml`（macOS / Linux 同路径）。目录 `0700`，文件 `0600`，原子写（同目录临时文件 + `fsync` + `rename` + 父目录 `fsync`），拒绝跟随 symlink。
 - 优先级：`TOKENCAMP_API_KEY`（当前进程）> 凭据文件。环境变量不落盘。
 - Base URL 解析顺序：`--base-url` > `TOKENCAMP_BASE_URL` > Active connection > `https://api.tokencamp.com`。
-- Base URL 规范化：trim 尾部 `/`；如果末尾是 `/v1` 则去掉；其他路径前缀保留。例：`https://host/v1/` → `https://host`；`https://host/prefix/v1` → `https://host/prefix`。Claude Code 的 `ANTHROPIC_BASE_URL` 用 API root；Pi / Kimi Code 的 `baseUrl` / `base_url` 用 `<root>/v1`。
+- Base URL 规范化：trim 尾部 `/`；如果末尾是 `/v1` 则去掉；其他路径前缀保留。例：`https://host/v1/` → `https://host`；`https://host/prefix/v1` → `https://host/prefix`。Claude Code 的 `ANTHROPIC_BASE_URL` 用 API root；Pi / Kimi Code / dsh 的 `baseUrl` / `base_url` / `baseURL` 用 `<root>/v1`。
 - 一个 Base URL 对应一个 Credential；v1 不做命名 profile、account 或多 key。`tcamp login --base-url X` 验证成功后把 X 设为 Active connection；`logout` 当前 Active 时清空 Active，不自动切到别的 Connection。
 - HTTP 策略：HTTPS 之外只允许 loopback、RFC1918、link-local 的 `http://`，打印警告；公网明文 HTTP 拒绝。
 - `TOKENCAMP_API_KEY` 只覆盖当前调用的 API key，不改变 Active connection，不落盘。
@@ -188,7 +188,11 @@
 - 错误输出带 `code` 与 `x-request-id`（有的话）；完整 API key 永不出现在任何输出。
 - Logout：删除当前 Active Connection；`--base-url` 指定单个；`--all` 清空全部 Connection 与 Active。只动凭据文件，不碰 Harness 配置。输出提醒：运行中的 Harness 仍持有旧 key 直到重启；要立即失效，请在 Portal 吊销。
 - Login 覆盖已有 key 时输出提醒：key 已替换；运行中的 Harness 需重启才会用新 key。
-- Status：显示 Active Base URL、掩码 API key、来源（file / env）、`verified_at`、凭据路径，以及 claude / pi / kimi 的 installed / configured / target / conflict。支持 `--json`。
+- Status：显示 Active Base URL、掩码 API key、来源（file / env）、`verified_at`、凭据路径，以及 claude / pi / kimi / dsh 的 installed / configured / target / conflict。支持 `--json`。
+  - **dsh 契约（`v0.3.0`）**：
+    - `installed` = PATH 上存在可执行的 `dsh`（与其它 Harness 同规则）；`target` = `$DSH_HOME/profiles/tokencamp/cordis.patch.yml`（fallback `~/.dsh/profiles/tokencamp/cordis.patch.yml`）。
+    - `configured` / `conflict` 判定矩阵：Harness profile 目录或 patch 缺失 → `no / no`；patch 存在但 manifest 无 entry → `no / yes`；manifest 有 entry 且 patch 可解析并含带 `providers.tokencamp` 的 `llm-pi-ai` 与 `agent-default-model` → `yes / no`；patch 不可解析 → `no / yes` + warning `config_unreadable`。status **不**评估 Drift，也不比对 patch 里的 `baseURL` 与 Active connection（与 Pi / Kimi 一致）。
+    - 人类表新增 `Stability` 列（`stable` / `experimental`；claude / pi / kimi 为 `stable`，dsh 为 `experimental`），行格式与列宽沿用现有；JSON 每个 Harness 对象新增 `"experimental": bool`（claude / pi / kimi 为 `false`，dsh 为 `true`）。
 - 凭据文件 schema（`version = 1`）：
 
 ```toml
@@ -210,6 +214,7 @@ verified_at = "2026-11-01T10:00:01Z"
   - Claude Code：tcamp-owned Overlay `$XDG_CONFIG_HOME/tokencamp/harnesses/claude/settings.json`；Launch 用 `claude --settings <path>`；绝不改 `$CLAUDE_CONFIG_DIR/settings.json`（默认 `~/.claude/settings.json`）。
   - Pi：只 upsert `$PI_CODING_AGENT_DIR/models.json`（默认 `~/.pi/agent/models.json`）里的 `providers.tokencamp` 和 tcamp 创建的模型条目；不碰 `models-store.json`；`settings.json` 仅在 `defaultProvider` / `defaultModel` 缺失或为空时补默认值，不覆盖用户已有选择。
   - Kimi Code：只 upsert `$KIMI_CODE_HOME/config.toml`（默认 `~/.kimi-code/config.toml`）里的 `[providers.tokencamp]` 和 `[models."tokencamp/*"]`；`default_model` 仅在缺失或为空时写，不覆盖用户已有选择。
+  - DeepSeek Harness（`dsh`，experimental）：专属 Harness profile `$DSH_HOME/profiles/tokencamp/`（`DSH_HOME` 取非空环境变量，否则 `~/.dsh`），Config target 为其中的 `cordis.patch.yml`；只拥有 `llm-pi-ai` 与 `agent-default-model` 两条完整 Managed entry；绝不触碰 `$DSH_HOME` 下的 `sessions/`、`storages/`、`logs/`、`attachments/`、`.credentials.yaml`、`.env`、`.anonymous-user-id`、其它 Harness profile 与 `profiles/node_modules`（Shadowing 检测仅读 `.credentials.yaml` 的 key 名）。
 - 不写 shell profile、不生成 wrapper、不做项目级配置、不改任何用户默认值。`--project` 不在 v1。
 - 每次 `tcamp <harness>` 先收敛 Desired state 再 Launch；收敛失败不 Launch。`--no-launch` 只 Configure。
 - tcamp 状态目录：`$XDG_CONFIG_HOME/tokencamp/`（fallback `~/.config/tokencamp/`）；备份与锁：`$XDG_STATE_HOME/tokencamp/`（fallback `~/.local/state/tokencamp/`）。记录解析后的绝对路径；不把 `~` 展开后写进 Harness 配置值。
@@ -229,21 +234,29 @@ verified_at = "2026-11-01T10:00:01Z"
 - owned：每次按 Active connection 与 Model mapping 重算、覆盖已知字段、保留未知；用户改过受管字段时警告 Drift，但仍覆盖。
 - unowned 或 manifest 丢失：已存在的 `tokencamp` Provider entry 或 alias 是 Conflict；exit 2 给修法；`--force` 先备份再 Adopt，保留未知字段。
 - Uninstall：只删 tcamp 创建且仍等于 last-written 的条目；用户改过的留着并警告；`--force` 才删。`--force` 接管的用户条目默认保留并警告，只有 `--force` Uninstall 才删。tcamp 创建的文件语义为空时删除；凭据、备份、二进制不动。
-- manifest 丢失时：Claude Overlay 可靠 `_tcamp` 标记清理；Pi / Kimi 不自动动，要求 `--force` 或手工。
+  - **dsh Uninstall 契约（`v0.3.0`）**：flag 沿用 `tcamp uninstall [--harness dsh] [--dry-run] [--yes] [--force]` 与全局 `--json`；不带 `--harness` 时同样覆盖 dsh（未配置时无 target）。
+    - **默认**：从 `cordis.patch.yml` 按 `id` 文本拼接移除 tcamp 的两条 Managed entry（改写前先 0600 备份），保留 patch 文件、4 个 generated files 与用户文件，manifest 删除 entry。**Adopted 的 Harness profile 默认同样只摘 entry**（不套用“adopted 且无 `--force` → keep”规则：patch 本由 dsh 模板生成，移除两条 entry 对用户内容无损）。
+    - **Drift**：两条 owned entry 被用户改过（语义 Drift）→ `keep` + warning `config_drift`，不动文件；`--force` 才动。
+    - **`--force` 删除守卫**：删除整个 `$DSH_HOME/profiles/tokencamp/` 目录；但目录里除 4 个 generated files（`package.json`、`cordis.yml`、`pnpm-workspace.yaml`、`cordis.patch.yml`）之外还有任何条目（用户文件、`node_modules/`、`pnpm-lock.yaml`、`created-plugins/` 等）→ 拒绝（`config_conflict` exit 2），列出这些条目，不做任何改动（连 entry 也不摘）。
+    - **不触碰边界**：绝不触碰 `$DSH_HOME` 下其它任何内容（`sessions/`、`storages/`、`logs/`、`attachments/`、`cache/`、`.credentials.yaml`、`.env`、`.anonymous-user-id`、其它 Harness profile、`profiles/node_modules`）；凭据永不由 uninstall 删除（提示 `tcamp logout --all`）；不卸载 dsh 或 Node。
+    - **`--dry-run`、确认、输出与死角**：`--dry-run` 计划按 target 列出 `remove` / `keep` / `delete` / `none` 与原因，`--force` 整目录删除作为 target 条目（`action: delete`，path = Harness profile 目录）出现；确认流程与 JSON 报告结构沿用现有（`harnesses.dsh.targets[]`、`credentials`、`backups`、`binary`、`warnings`）；人类模式输出 `Sessions: <dsh_home>/sessions (kept)`，未加 `--force` 时输出 `Harness profile: <path> (kept; re-run with --force to delete it)`；已知死角（docs Troubleshooting）：owned entry 被改**且** Harness profile 有用户文件**且**想彻底清理 → keep + 拒绝，需用户手改 patch。
+- manifest 丢失时：Claude Overlay 可靠 `_tcamp` 标记清理；Pi / Kimi / dsh 不自动动，要求 `--force` 或手工。
 - Shadowing 检查：
   - Claude：检查用户 settings（跟随 `$CLAUDE_CONFIG_DIR`，fallback `~/.claude/settings.json`）、项目 shared / local（按 cwd / git root 的 `.claude/settings.json`、`.claude/settings.local.json`）、可读的 managed settings（macOS `/Library/Application Support/ClaudeCode/managed-settings.json`，Linux `/etc/claude-code/managed-settings.json`）。任一有非空 `env.ANTHROPIC_AUTH_TOKEN` 或 `apiKeyHelper` → 拒绝 Launch，打印来源路径与键名，不打印值；managed 不可读 → 警告并继续，Doctor 记 warn；`--force` 不能绕过。
   - Pi：只读 `$PI_CODING_AGENT_DIR/auth.json` 的顶层 provider 名，绝不读值；有 `tokencamp` → 拒绝并提示删条目或切换登录；文件损坏 → 拒绝。
   - Kimi：`[providers.tokencamp]` 有 owned 字面量 `api_key` → 备份并移除，改 `api_key_env`；unowned → Conflict / `--force`。值永不打印。
+  - DeepSeek Harness（`dsh`）：只读 `$DSH_HOME/.credentials.yaml` 的 key 名（`refs:` 映射及旧扁平布局），绝不读值或改文件；存在 `TOKENCAMP_API_KEY` ref 时 Launch 报 `config_conflict` exit 2（`--force` 不绕过），`--no-launch` / `--dry-run` 降为 `shadowing_conflict` 警告；不可读 / 不可解析时 Launch 报 `config_unreadable` exit 2、`--no-launch` / `--dry-run` 降为 `shadowing_unreadable` 警告（完整规则见 §4 DeepSeek Harness）。
   - Shadowing 检查不因 `--force` 放行；所有读取只用于存在性或键名判断，不缓存、不落盘、不打印；`--dry-run` 同样。
 - 合并规则：
   - Claude Overlay：严格 JSON（无注释、无 trailing comma），2 空格缩进，末尾换行，键顺序 `$schema` → `_tcamp` → `env`；每次从 Desired state 重新生成；相同不写；变化前备份；缺标记或 version 不匹配 → Conflict；不合并用户 settings。
   - Pi `models.json`：Pi 方言是 `//` 行注释 + trailing comma，无块注释。tcamp 按同一方言读写，保留注释、trailing comma、键序、空白、缩进；只 upsert `providers.tokencamp` 和 owned `models[]`；未知字段保留；新条目追加；缩进沿用文件，检测不到用 2 空格；新建文件写 `$schema` + `providers`，已有文件不强行补 `$schema`；无法保留注释 → abort exit 2，不“去注释重写”，`--force` 也不。
   - Kimi `config.toml`：`toml_edit`；只 upsert `[providers.tokencamp]` 和 `[models."tokencamp/*"]`；保留注释、空行、其他表顺序；新表追加末尾；已有表原地更新已知字段，未知字段保留；不写 `default_model` 的已有值；不加标记注释；写前做结构 / 引用校验，不调用 `kimi doctor config`；解析或校验失败 → abort。
+  - DeepSeek Harness `cordis.patch.yml`：按 `id` 定位顶层 entry 的文本替换，保留其它用户 entry、注释与空白；布局不符合预期（flow style、`id` 非首键、无法可靠定位）时整文件重生成 + warning `patch_reformatted` + 备份；YAML 解析与顶层数组校验由本地 YAML 读取依赖完成，不调用 `dsh --dump-config`；解析失败或顶层非数组 → `config_unreadable` exit 2，`--force` 也不救（完整规则见 §4 DeepSeek Harness）。
   - 通用：只改 Managed entry；不格式化整文件、不排序、不删除用户内容；内容一致且 hash 匹配不写；保留换行风格，新文件 LF；`--dry-run` diff 打码。
 
 ### 4. Harness Adapter 契约
 
-每个 Adapter 负责：Harness id、binary 名、版本地板、Config target 路径解析、从 Active connection + Model mapping + 本次覆盖生成 Desired state、格式合并规则、Shadowing 检查、Launch argv / env。Adapter 不实现锁、备份、manifest、原子写，这些由 `config` 统一完成。
+每个 Adapter 负责：Harness id、binary 名、版本策略（Claude Code / Pi / Kimi Code 为数值地板 `tested version`；dsh 为完整字符串 **Verified version** 白名单）、Config target 路径解析、从 Active connection + Model mapping + 本次覆盖生成 Desired state、格式合并规则、Shadowing 检查、Launch argv / env。Adapter 不实现锁、备份、manifest、原子写，这些由 `config` 统一完成。
 
 #### Claude Code
 
@@ -313,6 +326,134 @@ verified_at = "2026-11-01T10:00:01Z"
 - 版本地板 `2.1.1`；低于地板只 `warn`；未安装时 `--no-launch` 仍写配置，不带 `--no-launch` exit 2。
 - tool loop 走 `/v1/chat/completions`；`max_output_size = 8192` 避免 Kimi 默认 `min(131072, max_context_size)` 触发 tokencamp 的 context 闸门。
 
+#### DeepSeek Harness（`dsh`，experimental，`v0.3.0`）
+
+- **Harness 标识与命令面**：第 4 个 Harness，id 与 binary 名均为 `dsh`，进入 `Harness::ALL`；`tcamp dsh` 共享 `HarnessArgs`（`--no-launch`、`--dry-run`、`--model <ID>`、`--base-url <URL>`、`--force`、`--yes`、`--` 后 `[ARGS]...`），全局 `--json` / `-v` / `--no-color` 照旧；harness 名校验、`doctor --harness dsh` 与 `uninstall --harness dsh` 均接受 `dsh`。对所有用户的可见后果：`tcamp status` 多一行；`tcamp doctor` 多一条 `warn harness.dsh.binary: dsh is not installed`（exit 仍 0）；无 `--harness` 的 `tcamp uninstall` 覆盖 dsh（未配置时无 target）。
+- **Harness profile 位置与 generated files**：
+  - 专属 Harness profile：`$DSH_HOME/profiles/tokencamp/`（`DSH_HOME` 取非空环境变量，否则 `~/.dsh`，与 dsh 一致）。
+  - **Config target**：`$DSH_HOME/profiles/tokencamp/cordis.patch.yml`（tcamp 唯一写的文件；manifest key、锁名 `dsh-cordis.patch.yml.lock`、备份 `backups/dsh/cordis.patch.yml.<时间戳>.bak` 均基于它）。
+  - 4 个 dsh **generated files**：`package.json`（`dsh.profile.bundles` = `@deepseek-ai/dsh-base` + `@deepseek-ai/dsh-web-app`）、`cordis.yml`、`pnpm-workspace.yaml`、`cordis.patch.yml`。
+  - 其它路径一概不碰：`$DSH_HOME` 下的 `sessions/`、`storages/`、`logs/`、`attachments/`、`.credentials.yaml`、`.env`、`.anonymous-user-id`、其它 Harness profile、`profiles/node_modules`，tcamp 任何路径都不读写（Shadowing 检测仅读 `.credentials.yaml` 的 key 名）。
+- **骨架生成生命周期**：
+  - 仅当 Harness profile **目录不存在**时，tcamp 调用 `dsh --profile tokencamp --from-default-profile web --dump-config` 生成骨架（exit 0、不启动 Web UI、不联网、不装依赖，写出 4 个 generated files，其中 `cordis.patch.yml` 初始为 `[]`、`cordis.yml` 为空）。
+  - 目录已存在时**绝不**调用，带 `--force` 也不（`--from-default-profile` 会静默清空目录）。
+  - 骨架命令失败 → `io` exit 1，hint 给出可手动执行的同一条命令，不透传 dsh 的 stderr，且不写 patch 或 manifest。因此 `--no-launch` 在目录缺失时也要求 `dsh` 在 PATH（及满足 Node 门禁）。
+- **Desired state：两条 Managed entry 与 provider patch 契约**：
+  - tcamp 拥有两条**完整** entry：`llm-pi-ai`（完整 `config`）与 `agent-default-model`（`provider: tokencamp`、`model: <选中模型>`）。dsh 的 patch 以 entry 为替换单位，不做 entry 内合并。
+  - 6 个模型复用 `v0.2.0` 之后的共享目录表 `EXPOSED_MODELS`（顺序跟随该表：`zhipu/glm-5.3`、`deepseek/deepseek-v4-pro`、`zhipu/glm-5.3-flash`、`kimi/kimi-k2.7-code`、`tokencamp/auto`、`deepseek/deepseek-v4.1-flash`）；`contextWindow` / `maxTokens` 直接取 `CatalogModel` 的 context window 与 curated max output；显示名、输入模态、Effort 档位与 compat 为 dsh Adapter 内按 id 关联的静态属性。
+
+```yaml
+- id: llm-pi-ai
+  config:
+    providers:
+      tokencamp:
+        displayName: Tokencamp
+        api: openai-completions
+        baseURL: <active connection 的 Base URL>/v1
+        apiKeyEnv: TOKENCAMP_API_KEY
+        reasoning: off
+        compat:
+          supportsStore: false
+          supportsDeveloperRole: false
+          maxTokensField: max_tokens
+        models:
+          - id: deepseek/deepseek-v4.1-flash # 其余 5 个模型字段同构，取值见下表
+            name: DeepSeek V4.1 Flash
+            contextWindow: 1048576
+            maxTokens: 32768
+            input: [text, image]
+            reasoningEfforts:
+              off:
+              high: high
+              max: max
+            compat:
+              thinkingFormat: deepseek
+              requiresReasoningContentOnAssistantMessages: true
+- id: agent-default-model
+  config:
+    provider: tokencamp
+    model: deepseek/deepseek-v4.1-flash
+```
+
+| # | id | name | contextWindow | maxTokens | input | 模型级 reasoningEfforts / compat |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | `zhipu/glm-5.3` | GLM 5.3 | 1048576 | 32768 | `[text]` | 无 |
+| 2 | `deepseek/deepseek-v4-pro` | DeepSeek V4 Pro | 1048576 | 32768 | `[text]` | `off` / `high` / `max`；`thinkingFormat: deepseek`；`requiresReasoningContentOnAssistantMessages: true` |
+| 3 | `zhipu/glm-5.3-flash` | GLM 5.3 Flash | 1048576 | 32768 | `[text, image]` | 无 |
+| 4 | `kimi/kimi-k2.7-code` | Kimi K2.7 Code | 262144 | 32768 | `[text]` | 无 |
+| 5 | `tokencamp/auto` | Tokencamp Auto | 200000 | 8192 | `[text]` | 无 |
+| 6 | `deepseek/deepseek-v4.1-flash` | DeepSeek V4.1 Flash | 1048576 | 32768 | `[text, image]` | 同 2 |
+
+  - patch 契约要点：
+    - `baseURL` = active connection Base URL 规范化后加 `/v1`（契约默认 `https://api.tokencamp.com/v1`，自托管经 `--base-url` 覆盖）；status 与 doctor 不比对 patch 里的 `baseURL` 与 active connection。
+    - `apiKeyEnv` 恒为 `TOKENCAMP_API_KEY`；API key 永不出现在 patch。
+    - **provider 级 `reasoning: off`**：`tcamp dsh` 只承诺 thinking-disabled tool loop。DeepSeek 模型的 `reasoningEfforts` 保留 `off` / `high` / `max`（dsh 配置校验拒绝只有 `off`），`high` / `max` 保留可选但不承诺；保留 `requiresReasoningContentOnAssistantMessages: true`（tokencamp-pro 补上 reasoning replay 后仍需该键）。docs 与 release note 限制措辞为：`"Thinking is unverified through tokencamp: keep Effort at Off."`。
+    - 路由级 `compat`（`supportsStore: false`、`supportsDeveloperRole: false`、`maxTokensField: max_tokens`）沿用 Pi Adapter；`input` 省略时 dsh 默认 `[text]`，vision 模型显式写 `[text, image]`。
+    - 含 `/` 的 model id 被 dsh 原样接受，不做翻译；dsh 没有 alias 概念。`--model` / `TOKENCAMP_MODEL` 只接受 6 个 Catalog model id（默认 `deepseek/deepseek-v4.1-flash`），非法值 exit 2 且不写任何文件，hint 列出 6 个 id；选中模型写入 `agent-default-model.config.model`（dsh 无 `--model` CLI 开关；该设置只影响新建 agent，已有 session 保持原选择）。
+- **写入、所有权、语义 Drift 与冲突矩阵**：
+  - **写入方式**：按 `id` 定位 entry 的文本替换——找到 `- id: <x>` 到下一个顶层 `- ` 之间的字节区间替换或删除，不存在则追加，其它字节与注释不动。布局不符合预期（flow style、`id` 不是首键、无法可靠定位）→ 退回整文件重生成 + warning `patch_reformatted` + 备份。解析与语义比较由本地 YAML 读取依赖完成（须过 `deny.toml` 与 15 MiB 体积门禁），**不**调用 `dsh --dump-config`（其只查语法与顶层数组、无条件重写 `cordis.yml` 且冷启动慢，只作 docs Troubleshooting 人工命令）。
+  - **语义 Drift**（configure / doctor / uninstall 三处同源判定）：仅当两条 owned entry 的语义内容偏离 desired state 才算 Drift；dsh config-editor 补的 `name:` 装饰键比较时忽略；文件别处新增的用户 entry 与注释不算 Drift。configure：先备份再重写 + warning `config_drift`；用户在 `llm-pi-ai` 内自加 provider 或手写字面量 `apiKey` 属 owned entry 的语义 Drift，下次 converge 会被重写（带 warning 与备份；逃生口为 passthrough `--patch <file>`，运行时未验证）。
+  - **冲突矩阵**：
+    - Harness profile 目录存在但 manifest 无该 target 的 entry（unowned）→ `config_conflict` exit 2，零改动不写。
+    - `--force` = **Adopt**：备份 patch、合并两条 entry、保留用户 entry 与注释、manifest `adopted = true`。前提：`package.json` 的 `dsh.profile.bundles` ⊇ `{@deepseek-ai/dsh-base, @deepseek-ai/dsh-web-app}`（web Harness profile）；否则仍 `config_conflict`（本版无 override，仅支持 Web UI 的 Harness profile）。
+    - manifest 有 entry 但 Harness profile 目录被用户删除 → 视同缺失：重建骨架 + 写 patch + warning `profile_recreated`。
+    - patch 存在但 YAML 不可解析或顶层不是数组 → `config_unreadable` exit 2，`--force` 也不救。
+  - **manifest、锁、备份与 symlink**：manifest entry 记录 `harness = "dsh"`、target = patch 绝对路径、`created_file`（骨架由 dsh 生成时为 `false`）、`adopted`、`provider_entry = "tokencamp"`、`model_ids = [选中模型]`、`last_written_hash`（供参考，Drift 不依赖它）、`backups[]`、`updated_at`；manifest schema 版本不变，向后兼容。锁名 `dsh-cordis.patch.yml.lock`（不抢 dsh 的 `package.json.lock`）。备份 `backups/dsh/cordis.patch.yml.<时间戳>.bak`，0600，保留 3 份，每次重写前（configure 更新、Adopt、uninstall 重写）均备份；generated files 不备份。symlink 沿用现有策略（dotfile 管理器将目录做成 symlink 本版不支持）。
+- **preflight 顺序**（“会调用 dsh” = Launch，或 Harness profile 目录缺失需要生成骨架）：
+  1. 解析 active connection（`--base-url`、HTTP policy）。
+  2. 模型选择：`--model` > `TOKENCAMP_MODEL` > 默认 `deepseek/deepseek-v4.1-flash`；校验 ∈ 6 个 Catalog model id，非法 → usage exit 2，不写任何文件。
+  3. 若 Launch：`ensure_launch_key`；`require_key`。
+  4. target 路径解析（`DSH_HOME`）。
+  5. `dsh` binary——仅当会调用 dsh；缺失 → `harness_not_found` exit 2（先于 Node 检查，两者皆缺时先提示装 dsh 更有行动性）。
+  6. Node 门禁——仅当会调用 dsh。
+  7. Verified version 警告——仅当会调用 dsh。
+  8. Shadowing：Launch 冲突 → `config_conflict` exit 2；`--no-launch` / `--dry-run` → warning `shadowing_conflict`（不可读对应 `config_unreadable` / `shadowing_unreadable`）。
+  9. 模型检查：`GET <base>/v1/models/<选中 id>`，2s 超时，只查选中的 1 个 id；404 → usage exit 2，**发生在任何写入与骨架创建之前**；超时 / 不可达 / 其它状态 → warning `model_check_failed` 并继续。
+  10. 骨架生成——仅当 Harness profile 目录缺失。
+  11. Converge `cordis.patch.yml`（锁 → 备份 → 写 → manifest）。
+  12. Launch：stderr 输出 experimental 提示（在版本 warning 之后）→ exec。
+  - `--no-launch`：跳过 12；目录已存在时同时跳过 5–7（不查 dsh / Node / 版本，直接更新 patch）。
+  - `--dry-run`：不起任何子进程、不联网、不写、不拿锁、不查 node / dsh；Shadowing 降为 warning；plan 中 `cordis.patch.yml` 以 diff 展示，目录缺失时人类模式 stderr 输出 `Harness profile: <path> (would be created by dsh)`，JSON 在 `changes[]` 内以机器可读条目显式标明骨架将由 dsh 创建。
+- **Node 与 Verified version 门禁**：
+  - **binary**：需调用 dsh 而 `dsh` 不在 PATH → `harness_not_found` exit 2，hint 钉到白名单最后一项 `@deepseek-ai/dsh@{latest verified}` 并提 Node ≥ 24.9（Harness profile 目录已存在时追加 `--no-launch` 提示）。
+  - **Node 门禁**：按 PATH 顺序取首个 `node`，`node` 缺失或 `node --version` < 24.9.0 → `harness_not_found` exit 2（复用现有 ErrorCode），发生在**任何写入之前**（dsh 自身不检查 Node，23.x 下静默空跑 exit 0）。`--no-launch` 且 Harness profile 已存在时不查。
+  - **Verified version 白名单**：单一 `&[&str]` 常量，保存完整版本字符串（保留 `-rc.N`），与 `dsh --version` stdout trim 后**整串相等**比较（不使用丢弃预发布段的数值版本解析）；至少 1 项，按加入顺序排列，最后一项为 `{latest verified}`。初始值为 `["0.2.2-rc.1"]`（provisional；终值由 tcamp 侧 COMPAT-05 + SMOKE-04 复核定稿）。单一事实源驱动 preflight `harness_version` warning、doctor `harness.dsh.binary` warn、Launch 前 experimental 提示（多项逗号分隔）与安装 hint。名单外 → warning 继续，无地板/上限分支；`--version` 执行失败或不可解析 → preflight 静默继续，doctor 记 fail `harness_version_failed`。
+- **Shadowing**：
+  - 唯一遮蔽源：`$DSH_HOME/.credentials.yaml` 中存在 `TOKENCAMP_API_KEY` ref——检查 `refs:` 映射的 key 名及旧扁平布局（顶层除 `version` / `records` / `refs` 外的 key 名）。只读 key 名，不读值、不打印值、不改文件。`.env`（`<cwd>/.env` / `$DSH_HOME/.env`）优先级低于启动环境，不构成遮蔽、不检查。
+  - Launch：存在 ref → `config_conflict` exit 2，**`--force` 不绕过**；`--no-launch` / `--dry-run` → warning `shadowing_conflict` 并继续。
+  - 凭据库不可读或不可解析：Launch → `config_unreadable` exit 2；`--no-launch` / `--dry-run` → warning `shadowing_unreadable`。文件不存在 → 无遮蔽不警告；模式非 0600 不影响 tcamp 判定（留给 dsh 报错）。
+  - `DEEPSEEK_API_KEY` 与 dsh 内置 `deepseek-official` provider 不算遮蔽。`apiKeyEnv` 保持 `TOKENCAMP_API_KEY`。用户手写字面量 `apiKey` 属语义 Drift，Launch 前收敛重写，dry-run diff 须打码。
+- **Launch argv、透传护栏与 experimental 标记**：
+  - Launch argv 固定 `dsh --profile tokencamp <passthrough>`，不加任何隐式 flag（不默认 `--no-open`、不改端口）；环境只注入 `TOKENCAMP_API_KEY=<active connection key>`，exec 继承 stdio，退出码 / 信号归 dsh，不生成 wrapper。
+  - 透传护栏：`--` 之后出现 `--profile` 或 `--from-default-profile` → usage exit 2；`--patch`、`--dump-config` 与 app flag（`--no-open`、`--port`、`--host` 等）原样放行。
+  - `--json` 与 Launch 互斥（usage exit 2）；首次运行 / TTY / 缺 key / `Write it? [Y/n]` / `--yes` 与其它 Harness 一致。
+  - **experimental 标记**跟随 dsh id 出现在 7 处表面：(1) `after_help` 的 `Harnesses: claude, pi, kimi, dsh (experimental)`；(2) 裸 `tcamp` 的 `Detected harnesses:`（PATH 存在 dsh 时带标记）；(3) `tcamp codex` hint；(4) `status` 的 `Stability` 列与 JSON `experimental`；(5) `doctor` board 的 `dsh (experimental)` 行头（doctor 不加 experimental 检查项、doctor JSON 不加字段）；(6) Launch 前 stderr 提示（在版本 warning 之后、exec 之前）；(7) README EN/ZH。`QUICKSTART` 常量不动。
+- **英文文案契约（CLI 人类输出，#52 §16）**：`{verified}` 渲染白名单（多项逗号分隔），`{latest verified}` 为白名单最后一项；英文文案统一用 `harness profile` 而非裸 `profile`。
+
+| 场景 | code / exit | message | hint |
+| --- | --- | --- | --- |
+| passthrough 护栏 | `usage` / 2 | `--profile and --from-default-profile cannot be passed through to dsh` | `tcamp always selects the tokencamp harness profile; pass app arguments such as --no-open after --` |
+| dsh 缺失 | `harness_not_found` / 2 | `dsh is not installed or not on PATH` | `install dsh (npm install -g @deepseek-ai/dsh@{latest verified}; requires Node.js 24.9 or newer; see https://github.com/deepseek-ai/deepseek-harness)`；目录已存在时追加 `, or re-run with --no-launch to update cordis.patch.yml only` |
+| Node 门禁 | `harness_not_found` / 2 | `node 24.9.0 or newer is required to run dsh (found {version})` 或 `node is required to run dsh but was not found on PATH` | `install Node.js 24.9 or newer (https://nodejs.org) and make sure it is first on PATH` |
+| 版本不在白名单（preflight） | warning `harness_version` | `dsh {version} is not a verified version ({verified}); the launch will continue` | 无 |
+| experimental 提示（Launch 前，stderr） | 无 | `note: dsh support is experimental and verified with dsh {verified} only` | 无 |
+| 遮蔽（Launch） | `config_conflict` / 2 | `the dsh credential store {path} defines TOKENCAMP_API_KEY, which would shadow the tcamp launch credential` | `remove the stored ref from the dsh credential store, or launch dsh directly; --force does not bypass shadowing` |
+| 遮蔽（no-launch / dry-run） | warning `shadowing_conflict` | `the dsh credential store {path} defines TOKENCAMP_API_KEY, which would shadow a tcamp launch credential; the configuration was written anyway` | 无 |
+| 凭据库不可读 | `config_unreadable` / 2 或 warning `shadowing_unreadable` | `cannot read the dsh credential store {path}: {detail}` | `fix the file (chmod 600, valid YAML) or remove it, then re-run` |
+| unowned Harness profile | `config_conflict` / 2 | `the dsh harness profile {path} exists but is not managed by tcamp` | `re-run with --force to back up cordis.patch.yml and add the tokencamp entries; tcamp never edits an unowned harness profile without confirmation` |
+| 非 web Harness profile | `config_conflict` / 2 | `the dsh harness profile {path} is not a web harness profile (bundles: {list}); tcamp dsh supports the web harness profile only` | `remove or rename the harness profile and re-run, or manage it manually` |
+| patch 不可解析 | `config_unreadable` / 2 | `cordis.patch.yml at {path} is not valid YAML or not a patch list` | `fix or remove the file, then re-run` |
+| Drift | warning `config_drift` | `cordis.patch.yml was changed outside tcamp; the tokencamp entries were rewritten (backup kept)` | 无 |
+| 整文件重生成 | warning `patch_reformatted` | `cordis.patch.yml is not in the expected layout; tcamp regenerated the whole file (backup kept)` | 无 |
+| 目录重建 | warning `profile_recreated` | `the dsh harness profile {path} was missing; it was recreated from the web template` | 无 |
+| 骨架失败 | `io` / 1 | `dsh failed to create the harness profile {path} (exit status {n})` | `run 'dsh --profile tokencamp --from-default-profile web --dump-config' manually to see the error` |
+| 卸载拒绝 | `config_conflict` / 2 | `the dsh harness profile {path} contains files tcamp did not generate: {list}; refusing to delete it` | `remove them yourself, or re-run without --force to remove only the tokencamp entries` |
+| dry-run | stderr | `Harness profile: {path} (would be created by dsh)` | 无 |
+| 卸载提示 | stdout | `Sessions: {dsh_home}/sessions (kept)`；`Harness profile: {path} (kept; re-run with --force to delete it)` | 无 |
+| doctor `harness.dsh.node` | `node_version` / `node_not_found` | `node {version} is below the required 24.9.0` / `node is not on PATH` | 同 Node 门禁 hint |
+| doctor `harness.dsh.binary` | `harness_version` / `harness_not_found` / `harness_version_failed` | `dsh {version} is not a verified version ({verified})` / `dsh is not installed` / `dsh --version failed or could not be parsed` | `--version` 失败时沿用现有：`reinstall the harness and re-run 'tcamp doctor'` |
+| help / 探测 / codex | 无 | `Harnesses: claude, pi, kimi, dsh (experimental)`；`Detected harnesses: … dsh (experimental)`；`Codex is not supported in v1; see README.md for the supported harnesses: claude, pi, kimi, and dsh (experimental)` | 无 |
+
 ### 5. Model mapping 与覆盖
 
 - v1 使用编译期静态 curated 表，随 `tcamp` 发版维护；不使用 `~family-latest` 运行时解析，不默认 `tokencamp/auto`。
@@ -326,7 +467,7 @@ verified_at = "2026-11-01T10:00:01Z"
 | `ANTHROPIC_DEFAULT_HAIKU_MODEL` | `zhipu/glm-5.3-flash` |
 | `ANTHROPIC_DEFAULT_FABLE_MODEL` | `deepseek/deepseek-v4-pro` |
 
-- Pi 默认 `zhipu/glm-5.3`；Kimi Code 默认 `tokencamp/glm-5.3`。
+- Pi 默认 `zhipu/glm-5.3`；Kimi Code 默认 `tokencamp/glm-5.3`；dsh（`v0.3.0`，基于 `v0.2.0` 扩展后的 6 模型共享目录表）默认 `deepseek/deepseek-v4.1-flash`，暴露全部 6 个 Catalog model 且无别名（模型表见 §4 DeepSeek Harness）。
 - Pi / Kimi 暴露 5 个模型：`zhipu/glm-5.3`、`deepseek/deepseek-v4-pro`、`zhipu/glm-5.3-flash`、`kimi/kimi-k2.7-code`、`tokencamp/auto`；`tokencamp/auto` 是显式选项，不是默认。
 - context / max output：
 
@@ -335,8 +476,9 @@ verified_at = "2026-11-01T10:00:01Z"
 | Claude Code | `CLAUDE_CODE_MAX_CONTEXT_TOKENS = 1048576`，或主模型 / Slot 中最小已知窗口；未知 `200000` | `CLAUDE_CODE_MAX_OUTPUT_TOKENS = 32768` |
 | Pi | glm / deepseek `1048576`；kimi `262144`；auto `200000` | 具体模型 `32768`；auto `8192` |
 | Kimi Code | glm / deepseek `1048576`；kimi `262144`；auto `200000` | 全部 `8192` |
+| DeepSeek Harness（`dsh`，`v0.3.0`） | glm / deepseek（含 v4.1-flash）`1048576`；kimi `262144`；auto `200000` | 具体模型 `32768`；auto `8192` |
 
-- 覆盖优先级：`--model` > `TOKENCAMP_MODEL` > 内置默认。只覆盖主 / 默认模型；Claude Code 的 opus / sonnet / haiku / fable Slot 保持不变。`--model` 只影响本次 Launch，不写 Config target。`TOKENCAMP_MODEL` 为空视同未设置。
+- 覆盖优先级：`--model` > `TOKENCAMP_MODEL` > 内置默认。只覆盖主 / 默认模型；Claude Code 的 opus / sonnet / haiku / fable Slot 保持不变。对 Claude / Pi / Kimi，`--model` 只影响本次 Launch，不写 Config target；对 dsh（无 `--model` CLI 开关），`--model` / `TOKENCAMP_MODEL` 写入 `agent-default-model.config.model`（只影响新建 agent），且只接受 6 个 canonical Catalog model id（无 alias）。`TOKENCAMP_MODEL` 为空视同未设置。
 - Claude Code 只接受 canonical Catalog model id；拒绝 `auto`、`@preset/...`、`~family-latest`；非法值 exit 2，hint 列出可用 id。
 - Pi / Kimi 只接受 5 个暴露模型（canonical id 或 alias）；未暴露的 id exit 2，hint 列出 5 个。Kimi 的 canonical id 映射到对应 `tokencamp/<name>` alias；`tokencamp/auto` 直接使用。
 - Drift 处理：不做运行时选择或自动回退；Configure / Launch 前尽力用公开 `GET /v1/models/{id}` 校验本次相关模型存在且未过期；网络不可达时警告并继续（不阻塞离线 Configure）；404 时 exit 2，hint 用 `--model` 或升级 `tcamp`。Doctor 重复检查。新模型不会自动进入默认值；`tcamp` 发版更新 curated 表。`/v1/models` 只用于存在性 / 过期检查，不用于选择模型；不依赖 `/feed/models`。
@@ -369,23 +511,36 @@ verified_at = "2026-11-01T10:00:01Z"
 | `harness.<name>.models` | 离线：映射完整且无禁用值；联网：所有映射 id 200 | — | 离线：映射缺槽 / 含 Claude 禁用值；联网：任一 id 404、网络错误、超时 |
 | `harness.<name>.backups` | 都存在 | 任一缺失 / 不可读 | — |
 | `harness.claude.messages` | `--verify --harness claude` 下 2xx | 默认未验证；需要 Anthropic deployment | `--verify --harness claude` 下 401 / 402 / 400 / 404 / 5xx / 网络 / 超时；404 `model_not_found` 给 deployment hint |
-- 版本地板：Claude Code `2.1.304`、Pi `1.4.0`、Kimi Code `2.1.1`。低于地板只记 `warn`，不阻止 Configure / Launch；`--version` 执行失败或无法解析记 `fail`。版本检查只在 Doctor 做，preflight 不跑 `--version`。
-- `doctor --network` 只做免费检查：`network.reachable` 与 `network.auth`；不隐式发真实 chat。
+- **dsh Doctor 契约（`v0.3.0`，7 个 check 的四态表）**：check id 沿用 `harness.dsh.<aspect>`，退出码规则不变（有 fail → 1，否则 0，用法 → 2）；`--harness dsh` 只过滤 harness 块，Connection / Network 块始终输出；doctor 全程只读（不拿配置锁、不创建 Harness profile，除 `--version` 外不调用 dsh 的任何写文件路径；“patch 可解析”用本地 YAML 解析 + 顶层数组校验，**不**调用 `dsh --dump-config`）；board 行头为 `dsh (experimental)`，不加 experimental 检查项，doctor JSON `checks[].harness` 支持 `"dsh"` 且不新增 `experimental` 字段；未安装 dsh 时仅多一条 `warn harness.dsh.binary` 且 exit 仍 0。
+
+| check id | pass | warn | fail | skip |
+| --- | --- | --- | --- | --- |
+| `harness.dsh.binary` | `dsh --version` 输出在 Verified version 白名单内 | 未安装（`harness_not_found`）；不在白名单（`harness_version`） | `--version` 执行失败或输出不可解析（`harness_version_failed`） | 无 |
+| `harness.dsh.node` | PATH 首个 `node` ≥ 24.9.0 | 未配置 dsh 时：`node` 缺失（`node_not_found`）或偏低（`node_version`） | 已配置 dsh 时：`node` 缺失或偏低 | 无 |
+| `harness.dsh.config` | Harness profile 目录与 patch 存在、可解析、目录可写 | 无 | 不可解析或顶层非数组（`config_unreadable`）；manifest 有 entry 而 patch 缺失（`config_unreadable`，hint 指向 `tcamp dsh --no-launch` 重建）；目录不可写（`permissions`） | 未配置 |
+| `harness.dsh.ownership` | `manifest ok` | 语义 Drift（`config_drift`）；备份缺失（`backup_missing`） | patch 存在而无 manifest entry（`config_conflict`）；manifest 错 | 未配置 |
+| `harness.dsh.shadowing` | 无遮蔽 ref | 无 | 凭据库含 `TOKENCAMP_API_KEY` ref（`config_conflict`）；凭据库不可读 / 不可解析（`config_unreadable`） | 无 |
+| `harness.dsh.models` | 离线：`6 mapped model(s): …`；联网：6 个 id 全部 200 | 无 | 静态映射无效（`model_mapping`）；联网任一 404 / 不可达 | 无 |
+| `harness.dsh.backups` | 同其它 Harness | `backup_missing` | 无 | manifest 无记录 |
+
+- 版本策略：Claude Code `2.1.304`、Pi `1.4.0`、Kimi Code `2.1.1` 沿用数值地板（`tested version`），低于地板只记 `warn`，不阻止 Configure / Launch，`--version` 执行失败或无法解析记 `fail`；dsh 专用 **Verified version** 完整字符串白名单（名单外 warn 继续，无地板/上限，见 §4 DeepSeek Harness）。
+- `doctor --network` 只做免费检查：`network.reachable` 与 `network.auth`（对 dsh 同时经 `/v1/models/{id}` 校验 6 个模型 id）；不隐式发真实 chat。
 - `doctor --verify` 隐含 `--network`，整次最多发一个真实请求，不重试，30s 超时，`max_tokens: 1`、`stream: false`、一条 `user` 消息：
-  - 默认（三个 Harness）或 `--harness pi|kimi`：`POST /v1/chat/completions`，`model: "zhipu/glm-5.3"`，检查 id `network.verify`。
+  - 默认（全部 Harness）或 `--harness pi|kimi`：`POST /v1/chat/completions`，`model: "zhipu/glm-5.3"`，检查 id `network.verify`。
+  - `--harness dsh`：`POST /v1/chat/completions`，`model: "deepseek/deepseek-v4.1-flash"`（dsh 默认模型），检查 id `network.verify`；无 dsh 专属 `/v1/messages` 类检查。
   - `--harness claude`：`POST /v1/messages`，同样用 `zhipu/glm-5.3`，检查 id `harness.claude.messages`。
-  - 三个 Harness 全选时只发 chat 请求；Claude 的 `.messages` 保持 `warn`，除非显式 `--harness claude`。
+  - 全选时只发一次 chat 请求；Claude 的 `.messages` 保持 `warn`，除非显式 `--harness claude`。
   - 2xx `pass`；403 / 429 `warn`；401 / 402 / 400 / 404 / 5xx / 网络 / 超时 `fail`。Claude 的 404 `model_not_found` hint 指向 `provider_type: anthropic` deployment 前置，并建议先用 `--harness pi` 验证 key。
-- Doctor 人类输出是 state board，每个检查一行，`hint:` 另起一行缩进；`--json` 始终输出恰好一个对象：`{ok, base_url, key:{masked,source,verified,verified_at}, network, verify, harnesses:{...}, checks:[{id,scope,harness,status,message,hint,code,request_id}], warnings:[...], summary:{pass,warn,fail,skip}}`。`checks[].scope` 为 `connection|network|harness`；`harness` 为 `claude|pi|kimi|null`；`warnings` 是 `status == "warn"` 的 check id；`summary` 只统计实际输出的检查。完整 API key 永不出现在 JSON、日志、错误、diff 或 hint。
+- Doctor 人类输出是 state board，每个检查一行，`hint:` 另起一行缩进；`--json` 始终输出恰好一个对象：`{ok, base_url, key:{masked,source,verified,verified_at}, network, verify, harnesses:{...}, checks:[{id,scope,harness,status,message,hint,code,request_id}], warnings:[...], summary:{pass,warn,fail,skip}}`。`checks[].scope` 为 `connection|network|harness`；`harness` 为 `claude|pi|kimi|dsh|null`；`warnings` 是 `status == "warn"` 的 check id；`summary` 只统计实际输出的检查。完整 API key 永不出现在 JSON、日志、错误、diff 或 hint。
 - `--harness <name>` 只过滤 Harness 块；Connection / Network 检查始终显示；只接受一个值，重复是用法错误 exit 2。
-- preflight（`tcamp <harness>`）：
+- preflight（`tcamp <harness>`；以下为 Claude / Pi / Kimi 通用流程，dsh 的 12 步 preflight 含 binary / Node ≥ 24.9.0 / `dsh --version` 与骨架生成，详见 §4 DeepSeek Harness）：
   1. 本地：`credential.key`、`connection.base_url`、binary 存在、Config target 解析 / ownership / Conflict、Shadowing。
   2. 模型：对本次 Launch 相关 id 做免费 `GET /v1/models/{id}`；Pi / Kimi 只查主 / 默认模型和 `--model` 覆盖；Claude 查主模型 + 四 Slot + 覆盖，去重；并行请求，总预算 2s；404 → exit 2；网络错误 / 超时 → `warn` 并继续。
   3. 收敛配置；失败不 Launch。
   4. `exec` Harness。
-- preflight 不跑 Auth probe、不跑 `--verify`、不跑 `--version`；warn 打到 stderr，不摆 state board。失败按全局退出码：本地 / 模型 404 = `2`，网络 / 写入 = `1`。
-- `--no-launch`：跳过 binary 与 Shadowing 的阻塞；Shadowing 仍检查并记 `warn`。Credential / Base URL / Config target 解析 / ownership / Conflict / 模型 404 仍然失败；网络错误只 `warn`。通过后写配置；即使 binary 不在 PATH 也写。
-- `--dry-run`：不联网、不写、不拿锁、不建目录；只查 Credential / Base URL / Config target 解析 / Conflict，打印 unified diff；解析失败 exit 2，否则 0；不做 binary 检查。
+- preflight 不跑 Auth probe、不跑 `--verify`；Claude / Pi / Kimi 的 preflight 不跑 `--version`（dsh 在会调用 dsh 时跑一次 `dsh --version` 与 Node 门禁，见 §4）；warn 打到 stderr，不摆 state board。失败按全局退出码：本地 / 模型 404 = `2`，网络 / 写入 = `1`。
+- `--no-launch`：对 Claude / Pi / Kimi 跳过 binary 与 Shadowing 的阻塞（即使 binary 不在 PATH 也写配置）；对 dsh，仅当 Harness profile 目录已存在时跳过 binary / Node / 版本检查，目录缺失需要生成骨架时仍要求 `dsh` 与 Node ≥ 24.9.0（见 §4）。所有 Harness 在 `--no-launch` 下 Shadowing 仍检查并记 `warn`，Credential / Base URL / Config target 解析 / ownership / Conflict / 模型 404 仍然失败，网络错误只 `warn`。
+- `--dry-run`：不联网、不写、不拿锁、不建目录、不起任何子进程；只查 Credential / Base URL / Config target 解析 / Conflict（Shadowing 降为 `warn`），打印 unified diff；解析失败 exit 2，否则 0；不做 binary 或 Node 检查。
 
 ### 7. CLI 首次运行、确认与错误体验
 
@@ -398,13 +553,13 @@ verified_at = "2026-11-01T10:00:01Z"
 - `--yes` 只回答确认，不替代 `--force`；`--force` 不跳过解析、校验、原子写、备份。`--json` 不弹任何交互；需要确认时必须 `--yes` / `--force`，否则 exit 2。
 - 错误文案：人类模式 2–3 行 `error: <原因> [<code>]`；`hint: <下一步>`。`request_id` 默认不打印：`--json` 放 `error.request_id`；`-v` 加一行 `request_id: ...`；有 request_id 时 hint 末尾提示 re-run with `-v`。不打印栈、原始响应体或完整 API key；`-v` 也不。
 - 402 / 余额：不新增付费预检；只有 `--verify`、`doctor --network` 或 Harness 真实请求能看到 402。402 时 warning + 下一步：官方云打印 `https://tokencamp.com` 并提示检查 Portal 的 billing / usage；自托管提示检查 workspace budget。不阻断 Configure / Launch；`--verify --no-launch` 遇 402 写完配置后 exit 0 带 warning。
-- Status / Uninstall：Status 只做本地检查；Uninstall 默认处理全部 Harness，先打印计划，TTY 确认，`--yes` 跳过；非 TTY 或 `--json` 无 `--yes` 时 exit 2；`--harness` 可只处理一个；`--dry-run` 只打印计划。保留凭据（打印路径与 `tcamp logout --all`）、不删二进制（打印 `rm "$(command -v tcamp)"`）、备份保留并打印路径；`--force` 才删用户改过的条目；部分失败汇总后 exit 1。
-- `--model` 只影响本次 Launch（映射到 Harness 原生 model 参数或本次 env），不改写 Config target。
+- Status / Uninstall：Status 只做本地检查（`v0.3.0` 起新增 `Stability` 列与 JSON `experimental` 字段，详见 §2）；Uninstall 默认处理全部 Harness，先打印计划，TTY 确认，`--yes` 跳过；非 TTY 或 `--json` 无 `--yes` 时 exit 2；`--harness` 可只处理一个；`--dry-run` 只打印计划。保留凭据（打印路径与 `tcamp logout --all`）、不删二进制（打印 `rm "$(command -v tcamp)"`）、备份保留并打印路径；`--force` 才删用户改过的条目（dsh 的默认摘 entry 与 `--force` 删除 Harness profile 守卫详见 §3）；部分失败汇总后 exit 1。
+- `--model` 对 Claude / Pi / Kimi 只影响本次 Launch（映射到 Harness 原生 model 参数或本次 env），不改写 Config target；对 dsh 因无 `--model` CLI 开关，经收敛写入 `agent-default-model.config.model` 生效（只影响新建 agent）。
 
 ### 8. 打包、分发、发布与非功能门槛
 
 - 单 package；release profile `lto = "thin"`、`strip = "symbols"`、`codegen-units = 1`；根 `.gitignore` 忽略 `/target`；提交 `Cargo.lock`。
-- 依赖：`clap` 4（derive）、`serde` + `serde_json`、`toml_edit`、`jsonc-parser`、`reqwest`（`default-features = false`，`blocking` + `json` + `rustls-tls`）、`uuid`（v4）、`thiserror`、`dirs`、`fs4`、`anstream` + `anstyle`、`jiff`。dev：`tempfile`、`assert_cmd`、`predicates`、`libc`（PTY 测试）。不引入 `tokio`、`anyhow`、`keyring`、`openssl`。
+- 依赖：`clap` 4（derive）、`serde` + `serde_json`、`toml_edit`、`jsonc-parser`、`reqwest`（`default-features = false`，`blocking` + `json` + `rustls-tls`）、`uuid`（v4）、`thiserror`、`dirs`、`fs4`、`anstream` + `anstyle`、`jiff`；`v0.3.0` dsh 新增本地 YAML 读取依赖（选型须通过 `deny.toml` 与 15 MiB 体积门禁）。dev：`tempfile`、`assert_cmd`、`predicates`、`libc`（PTY 测试）。不引入 `tokio`、`anyhow`、`keyring`、`openssl`。
 - Target：`aarch64-apple-darwin`、`x86_64-apple-darwin`（`MACOSX_DEPLOYMENT_TARGET=11.0`）、`x86_64-unknown-linux-musl`、`aarch64-unknown-linux-musl`。Linux 只发 musl 静态；macOS 双架构统一 deployment target 11.0。
 - 版本：crate `0.1.0`；`tcamp --version` 输出 `tcamp 0.1.0`；tag `v0.1.0`；预发布 `v0.2.0-rc.1`；严格 semver；不把 git SHA 塞进 `--version`。
 - 资产：`tcamp-<version>-<target>.tar.gz`（版本不带 `v`）；包内只有 `tcamp` 与 `LICENSE`，位于归档根，无外层目录；每个资产一个 `.sha256`；合并的 `SHA256SUMS`（`sha256sum` 标准格式，两个空格分隔）；只发 `.tar.gz`。
@@ -416,7 +571,11 @@ verified_at = "2026-11-01T10:00:01Z"
 - 发布工作流：`.github/workflows/release.yml`，仅 push tag `v*` 触发。`verify` job 跑 `cargo fmt --all -- --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test`（ubuntu）。`build` job 四 target 矩阵，`needs: verify`，`cargo build --release --locked --target <t>`，打包 + 校验和，上传 artifact。`publish` job `needs: build`，先确认 tag 是 `origin/main` 的祖先，再 `gh release create "$TAG" --verify-tag` 上传四个 tarball、四个 `.sha256`、`SHA256SUMS`、`install.sh`。
 - Release notes 从 `CHANGELOG.md` 提取 `## [<version>]` 一节；缺失则发布失败，不自动生成。`CHANGELOG.md` 手工维护（Keep a Changelog）。tag 含 `-` → `--prerelease`。`permissions: contents: write`；provenance 需要时加 `id-token: write` + `attestations: write`；`concurrency` 保证同时只有一个发布；资产中不允许出现契约外的文件。
 - 签名与公证：v1 不签名、不公证。curl 下载不带 quarantine，`install.sh` 安装不会触发 Gatekeeper；浏览器直接下 Release 的用户会遇到拦截。docs Start › Install 写明右键打开或 `xattr -d com.apple.quarantine`；README 只保留 `not signed or notarized`、`no updater, re-run the installer` 与 docs 链接；`install.sh` 不自动去 quarantine。
-- 文档权威：用户面向事实以 docs 站（Start / CLI reference / Security and limitations）为唯一权威；`README.md` 与 `README.zh-CN.md` 只做入口、7 项白名单重复与 Security 摘要。白名单共 7 项：canonical install 命令、一条 `TCAMP_VERSION` pin 示例、OS 支持行、四行 quickstart、三行 Config target 表、`no updater, re-run the installer`、`not signed or notarized`。Security 摘要保留 `0600`/`0700`、原子写、Launch 注入、字面量 API key 备份 caveat、Portal 吊销与无 telemetry/更新检查。Troubleshooting、Known limitations、Uninstall 与 ownership 细节只在 docs。
+- 文档权威：用户面向事实以 docs 站（Start / CLI reference / Security and limitations）为唯一权威；`README.md` 与 `README.zh-CN.md` 只做入口、7 项白名单重复与 Security 摘要。白名单共 7 项：canonical install 命令、一条 `TCAMP_VERSION` pin 示例、OS 支持行、五行 quickstart、四行 Config target 表（`v0.3.0` 起追加 `tcamp dsh` 与 `DeepSeek Harness (experimental)` 行）、`no updater, re-run the installer`、`not signed or notarized`（`v0.3.0` 签名句改为 `Releases are not signed or notarized.` / `发布不签名、不公证。`）。Security 摘要保留 `0600`/`0700`、原子写、Launch 注入、字面量 API key 备份 caveat、Portal 吊销与无 telemetry/更新检查。Troubleshooting、Known limitations、Uninstall 与 ownership 细节只在 docs。**版本措辞范围**：`Verified version` 是 dsh 专用措辞（完整字符串白名单）；Claude Code / Pi / Kimi Code 的 `tested version` 地板语义、文案与既有测试断言不动。中文里的稳定性标记统一写 `（experimental）`，不译成“实验性”。
+- `v0.3.0`（dsh，experimental）发布门禁与资产：
+  - `v0.3.0` 为正常 release（tag 不带 `-rc`）；dsh 代码与 CHANGELOG 条目在 GO 前住 `integration/dsh`，GO 且 T1 全绿后合入 `main` 并打 `v0.3.0`。`RELEASE-CHECKLIST.md` 按版本分 H2（`## v0.1.0` 保留历史、`## v0.2.0`、`## v0.3.0`）。发布门禁脚本隔离环境增加 `DSH_HOME`（防止读取发布机真实 `~/.dsh`），延迟与体积门禁数值不变，不新增“装了 dsh 的 doctor”门禁。
+  - **核心路径**（Web UI 启动、6 模型可见、默认 `deepseek/deepseek-v4.1-flash`、流式回复、一轮 thinking-disabled tool loop、`--model` 切换生效、COMPAT-05 全 pass、dsh T1 全 pass）任一失败即 dsh NO-GO；**非核心能力**（vision、thinking + tools、`--patch` 透传运行时行为）失败为条件 GO，限制与重验触发条件写入 CHANGELOG、release note 与 docs Known limitations。**SMOKE-04 不允许 `accepted as blocked`**；**DOC-08 是硬门禁**；稳定 Harness 永不被 dsh 阻塞。
+  - **experimental 毕业条件**（仅定标准，不在本 effort 执行）：dsh 发布非 prerelease 稳定版 + 该版本通过 COMPAT-05 与 SMOKE-04（入白名单）+ docs 站同步 → 下一 release 同 PR 去掉全部 experimental 标记（owner：release manager）。
 - 仓库卫生：`README.md` 英文 + `README.zh-CN.md`，二者同节结构并遵守文档白名单；`SECURITY.md` 只指向 GitHub Private Vulnerability Reporting；v1 不加 `CONTRIBUTING.md`、issue 模板、PR 模板；不加 per-file license header；`Cargo.toml` 写 `license = "Apache-2.0"`。
 - CI 与供应链：PR CI `fmt --check`、`clippy -D warnings`、`test`，矩阵 `ubuntu-latest` + `macos-15`（`macos-14` runner 无法分配；release build 的 `x86_64-apple-darwin` 使用 `macos-15-intel`）；MSRV job；每周 `cargo-deny`（advisories + licenses）；Dependabot（cargo 与 actions，周更、分组）；Actions 用 major tag；每个 workflow 最小 `permissions`；发布构建 `--locked`；每个资产用 `actions/attest-build-provenance` 生成 provenance；开启 GitHub Release immutability；不发 crates.io / npm。
 - `install-smoke`：ubuntu + macOS 本地构建 archive 与校验和，摆成 `releases/latest/download/` 结构，用 `TCAMP_RELEASES_URL` 指向本地，真实执行 `install.sh` 到临时 `TCAMP_INSTALL_DIR`，断言 `tcamp --version`；再加篡改校验和的负例，断言 exit 1 且目标目录无二进制；另跑 `shellcheck` 与 `sh -n`。
@@ -425,17 +584,22 @@ verified_at = "2026-11-01T10:00:01Z"
 ### 9. 安全与错误模型
 
 - 类型化错误：每个错误映射到 `code`、人类 message、hint、退出码；服务器错误保留 `code` 与 `x-request-id`（有的话）。本地固定 code 见第 1 节。
-- API key 边界：只存凭据文件或环境变量；只由 `tcamp <harness>` Launch 时注入；Harness 配置不含字面量 key；`tcamp` 自己生成的 stdout、stderr、JSON、diff、日志、错误与 hint 永不含完整 key；变更前备份按原文件字节保存（`0600`），可能含用户预置的字面量 API key，但 `tcamp` 不打印其值；掩码为 `sk-…` + 后四位。
+- API key 边界与脱敏：只存凭据文件或环境变量；只由 `tcamp <harness>` Launch 时注入；Harness 配置不含字面量 key；`tcamp` 自己生成的 stdout、stderr、JSON、diff、日志、错误与 hint 永不含完整 key；变更前备份按原文件字节保存（`0600`），可能含用户预置的字面量 API key，但 `tcamp` 不打印其值；掩码为 `sk-…` + 后四位。
+  - **dsh 脱敏契约（`v0.3.0`）**：API key 只经 Launch 环境注入 `TOKENCAMP_API_KEY`，patch、manifest、备份、锁、JSON、stdout / stderr 均不含 key；Shadowing 检测只读 `.credentials.yaml` 的 key 名而不读值，遮蔽与错误文案只提路径与 ref 名；`--dry-run` diff 与 `uninstall` 计划 / warning 必须打码用户 entry 里的 YAML 冒号形态字面量 `apiKey: sk-...`；骨架生成失败时不透传 dsh 的 stderr；dsh 自己的 `logs/startup-*.log`（可能含配置 / 凭据值）tcamp 不读不转述，dsh 打印的 `?token=` URL 属 dsh 自身 stdout（写进 docs 隐私提示）。
 - 同用户进程可见环境变量是 v1 接受的边界；不是防同用户恶意进程的机制。运行中的 Harness 持有启动时的 key；轮换后需重启；Portal 吊销对网关立即生效。
 - 不写 `~/.claude.json`、不写 shell profile、不生成 wrapper、不做代理 / 网关 / 路由、不转发流量、不做项目级配置、不接 OS keyring。
-- 版本风险：Claude Code / Pi / Kimi Code 迭代很快；Adapter 的版本地板与已知限制写进 Doctor、docs 和测试；模型目录可能漂移，静态 curated 表随 tcamp 发版更新。
+- 版本风险：Claude Code / Pi / Kimi Code 迭代很快，Adapter 的数值地板（`tested version`）与已知限制写进 Doctor、docs 和测试；dsh 为 developer preview，采用 **Verified version** 完整字符串白名单（名单外仅 warn 继续），完整已知限制清单（9 项，见 Further Notes）写进 release note 与 docs；模型目录可能漂移，静态 curated 表随 tcamp 发版更新。
 
 ## Testing Decisions
 
 - 好测试只验证外部行为：用户可见的文件内容、文件权限、stdout / stderr 通道、退出码、`--json` 形状、发往 tokencamp 的 HTTP 请求、传给 Harness 的 argv / env、`exec` 后的退出码。不断言私有结构体、内部调用次数或实现细节；错误文案允许实现润色，但 `code`、hint 的存在、输出通道和退出码是契约。
 - 主测试缝（唯一产品缝）：编译后的 `tcamp` 二进制。所有 CLI、Credential、Config、Harness Adapter、Doctor 行为都通过它测试；测试进程使用临时 `HOME`、`XDG_CONFIG_HOME`、`XDG_STATE_HOME`、`CLAUDE_CONFIG_DIR`、`PI_CODING_AGENT_DIR`、`KIMI_CODE_HOME`，fake `claude` / `pi` / `kimi` 可执行文件（记录 argv / env，返回指定版本或退出码），以及 loopback 上的本地 mock HTTP server。repo 目前没有代码，因此这是新建的最高缝；不在库内部另开测试缝。
+- **`v0.3.0`（dsh）测试缝增项（全部复用既有缝，不新增产品内缝）**：
+  - **环境夹具**：在既有隔离环境中增加三项——`DSH_HOME` 指向测试根目录（`status` / `doctor` 永不读真实 `~/.dsh`）；fake `dsh`（`--version` 打印可配置**裸版本串**；`--profile tokencamp --from-default-profile web --dump-config` 写出 4 个 generated files 并记录 argv；`--profile tokencamp <args>` 记录 argv 与 env 后按配置退出码退出；支持模拟骨架失败）；fake `node`（`--version` 打印可配置版本如 `v26.2.0` / `v22.x` / `v23.11.x`，因测试 `PATH` 仅含 fake，每条走 dsh 的用例均显式提供 fake `node`）。另备夹具样本：dsh config-editor 布局（`{id, name, config}`、`id` 首键）、flow style、坏 YAML、web 与非 web `package.json`、`.credentials.yaml`（`refs:` 布局与旧扁平布局，内放假 secret 断言不出现在任何输出）。fake 保真度由 T2 `COMPAT-05` 兜底。
+  - **文档测试改动项 `D1–D6`（`tests/docs.rs`）**：`D1` 版本字面量同步与 `DeepSeek Harness` must-contain；`D2` pin 示例 `TCAMP_VERSION=v0.3.0` 仍恰好一次；`D3` quickstart 五条命令（改名 `readmes_keep_the_quickstart_to_five_commands_and_one_sentence`，追加 `"tcamp dsh"`）；`D4` Config 表的 `|` 行 5 → 6（表头 + 分隔 + 3 → 4 行数据；改名 `readmes_keep_the_four_row_config_table_with_both_pi_targets`），加 `$DSH_HOME/profiles/tokencamp/cordis.patch.yml`、`.dsh/profiles/tokencamp/cordis.patch.yml`、`dsh --profile tokencamp`、`DeepSeek Harness` 四个 token；`D5` 新增 `readmes_mark_dsh_as_experimental_in_both_languages`（首段、Quickstart 段、Config 表行两语均标 `experimental`）；`D6` CHANGELOG 断言扩到 `## [0.2.0]`、`## [0.3.0]`、`[0.3.0]:` 比较链接及 `## [0.3.0]` 含 `tcamp dsh` 与 `experimental`。既有缺席断言与禁用 token 不动，不为单词 `profile` 加禁用。
+  - **发布资产 needle 缝**（`tests/packaging.rs`、`tests/perf.rs`）：门禁脚本字符串断言列表加 `"DSH_HOME"`。
 - 分发缝：`install.sh` 是独立产物，在 shell 脚本边界测试：本地 archive + `SHA256SUMS` + `TCAMP_RELEASES_URL` + 临时 `TCAMP_INSTALL_DIR`，覆盖正例、篡改校验和、缺 sha 工具、不支持平台、已有安装不被破坏。该缝不复用到产品库。
-- 矩阵与先例：#13 的 121 行测试矩阵是 canonical 验收契约；实现 effort 第一步汇编 `SPEC.md` 时原样复制该矩阵。repo 目前没有测试，矩阵本身是 prior art。T1 覆盖 AUTH、URL、CFG-COMMON、CFG-CLAUDE、CFG-PI、CFG-KIMI、CLI、DOCTOR、MOD、PKG、NFR、NEG；T2 覆盖 SMOKE、COMPAT、DOC；T3 可选 nightly，不设发布门槛。
+- 矩阵与先例：#13 的 121 行测试矩阵是 v1 canonical 验收契约（`v0.3.0` dsh 按 #52 / #53 追加 34 行，共 155 行；`v0.2.0` catalog 的“5 → 6”修订归 #55）。T1 覆盖 AUTH、URL、CFG-COMMON、CFG-CLAUDE、CFG-PI、CFG-KIMI、CFG-DSH、CLI、DOCTOR、MOD、PKG、NFR、RED、NEG；T2 覆盖 SMOKE、COMPAT、DOC；T3 可选 nightly，不设发布门槛。
 - 关键测试组：
   - AUTH：Login 的有效 / 无效 / 过期 key、网络失败、402 / 403 / 429、覆盖确认、`--no-verify`、`--key-stdin`、env 优先级、Logout、Status、掩码、权限、损坏文件、并发写。
   - URL：规范化、优先级、Active 切换、Harness Base URL 形态、HTTP 策略。
@@ -477,8 +641,8 @@ verified_at = "2026-11-01T10:00:01Z"
 
 ## Further Notes
 
-- Canonical 来源：map #1、已关闭的 child tickets #2–#16（#3 OpenCode 已移出范围）、#13 的验收契约与 121 行测试矩阵。本 issue 是这些决策的汇编，不新增设计取舍；实现时不需要再问设计问题。
-- 领域词汇以仓库根 `GLOSSARY.md` 为准：Toolkit / Tool / tcamp、Harness / Adapter / Provider entry、Base URL / Connection / Active connection / Credential / API key、Login / Logout、Config target / Desired state / Managed entry / Overlay / Ownership manifest、Conflict / Adopt / Drift / Shadowing、Configure / Launch、Auth probe / Verify / Doctor / Smoke、Slot / Model mapping / Catalog model / Model reference。平台词汇按 tokencamp-pro 的 `CONTEXT.md` 原样复用。
+- Canonical 来源：v1 为 map #1、已关闭的 child tickets #2–#16（#3 OpenCode 已移出范围）、#13 的验收契约与 121 行测试矩阵；`v0.3.0` dsh（experimental）为 [#52](https://github.com/0xnicholas/tokencamp-tools/issues/52)、map [#37](https://github.com/0xnicholas/tokencamp-tools/issues/37)、交接评论 [#43](https://github.com/0xnicholas/tokencamp-tools/issues/43)（决议：条件 GO）及已关闭 tickets #38–#44、#50、#51。本文件是这些决策的汇编，不新增设计取舍；实现时不需要再问设计问题。
+- 领域词汇以仓库根 `GLOSSARY.md` 为准：Toolkit / Tool / tcamp、Harness / Experimental / Adapter / Provider entry、Base URL / Connection / Active connection / Credential / API key、Login / Logout、Config target / Desired state / Managed entry / Overlay / Harness profile / Ownership manifest、Conflict / Adopt / Drift / Shadowing、Configure / Launch、Auth probe / Verify / Doctor / Smoke / Verified version / Core path & Non-core capability / Reasoning replay / Thinking-disabled tool loop、Slot / Model mapping / Catalog model / Model reference。平台词汇按 tokencamp-pro 的 `CONTEXT.md` 原样复用。
 - 已确认的平台事实：tokencamp 的 `/v1` 只认 `Authorization: Bearer`；OAuth token 不能调 `/v1`；`GET /v1/models` 公开只读，不能校验 key；`GET /v1/generation/{id}` 可用作免费 Auth probe；`/v1/messages` 只服务有 `provider_type: anthropic` deployment 的模型，当前生产 / 预发无可查部署、本地 dev 0 个 Anthropic deployment；`/v1/responses` 是 stateless 子集，拒绝 `include`（含空数组）与 `function_call` / `function_call_output` 回放。
 - 已确认的 Harness 事实：Claude Code `2.1.316` 的 `ANTHROPIC_BASE_URL` 要 origin、`ANTHROPIC_AUTH_TOKEN` 发 Bearer、`ANTHROPIC_API_KEY` 发 `x-api-key`；自定义 Base URL 默认开启 tool search，未知模型默认 adaptive thinking；Pi `1.4.0` 的 `models.json` 是 JSONC，`openai-completions` 走 chat completions，`openai-responses` 的 tool loop 第二轮会 400；Kimi Code `2.1.1` 的 `type = "openai"` 走 Bearer + chat completions，`type = "anthropic"` 发 `x-api-key`，`max_output_size` 必须设小值避免 context 闸门。
 - Deferred 项（均写明触发条件与 owner）：
@@ -487,6 +651,17 @@ verified_at = "2026-11-01T10:00:01Z"
   - T3 nightly 与真实 key 的额外 Smoke：可选，不设发布门槛；owner = 发布经理。
 - 已知风险：Claude Code / Pi / Kimi Code 版本迭代快，版本地板和字段可能漂移；tokencamp 生产 / 预发 Base URL 仍标 provisional；模型目录与 deployment 可能变化；静态 curated 表需要随发版维护；macOS 无 Developer ID，v1 不签名不公证；PR CI 没有 Intel macOS runner；`x86_64-apple-darwin` 在 release workflow 的 `macos-15-intel` runner 上构建并做 `--version` Smoke。
 - 实现顺序建议：先按 #13 汇编 `SPEC.md`，再搭 Cargo 骨架与 `install.sh` / release workflow，然后实现 Credential 与 Config 引擎（原子写、manifest、合并、Shadowing），再实现三个 Adapter 与 Model mapping，接着 CLI / Doctor / preflight，最后按 121 行矩阵补 T1、执行 T2、写 README 英文与 `README.zh-CN.md`。
+- **`v0.3.0`（dsh）已知限制清单**（写进 release note 与 docs Known limitations，#52 §17）：
+  1. **Thinking: unverified.** `"Thinking is unverified through tokencamp: keep Effort at Off."` tokencamp 目前不往返 `reasoning_content`；单轮证据显示请求被接受，replay 行为未验证；待 tokencamp-pro 发布该字段后重评。
+  2. **`tokencamp/auto`: unverified.** 本地网关在路由选择返回 `502 upstream_error`（非 dsh 故障）；为目录一致性保留在 6 模型列表中。
+  3. **Vision: untested.**
+  4. **生产 Base URL 未验证**：E2E 走本地网关；契约默认 `https://api.tokencamp.com/v1` 随实现 effort 首次真实使用时确认。
+  5. **dsh 无 `--model` 命令行开关**：模型切换只有 UI picker 或 tcamp 重写 patch。
+  6. **`tokencamp/auto` 未声明 `reasoningEfforts`**：auto 会话选 Effort = High 会被客户端拒（`UNSUPPORTED_REASONING_EFFORT`），写进 troubleshooting。
+  7. **Verified version 白名单 provisional**：`0.2.2-rc.1` 目前仅 dsh 侧证据。
+  8. 仅 Web UI 的 Harness profile；symlink 的 Harness profile 目录本版不支持；`--patch` 透传运行时未验证。
+  9. Pi 上 v4.1-flash 的 tool loop 真实证据随 SMOKE-01（#46）；SMOKE-01 通过前，release note 不宣称“Pi 上 v4.1-flash 的 tool loop 已验证”。
+- **`v0.3.0` 实现期确认项**（非设计问题，实现时确认并记入 PR，#52 §17）：(a) 最终 patch（`reasoning: off`）下 High / Max 的实际可选性与 warn 行为（SMOKE-04 增项）；(b) 白名单复核时是否顺带验证 rc.5 / latest；(c) `network.verify` 在仅过滤 `--harness dsh` 下的模型取值（默认 `deepseek/deepseek-v4.1-flash`）；(d) `--dry-run --json` 在 `changes[]` 标记骨架将由 dsh 创建的字段名；(e) 本地 YAML 读取依赖选型（过 `deny.toml` 与 15 MiB 体积门禁）。
 - 文档语言：代码、标识符、commit 用 English；内部设计文档中文；CLI 人类输出 English；README 英文 + `README.zh-CN.md`；docs 站为用户面向事实的唯一权威。
 
 
@@ -524,6 +699,14 @@ Canonical spec = map + 已关闭 ticket + 本 comment；`SPEC.md` 由实现 effo
 - [ ] **NEG**：Codex/OpenCode/env/Windows/pro 改动等负向边界通过（NEG-01..04）。
 - [ ] **SMOKE / COMPAT / DOC**：T2 手动项完成并签字（SMOKE-01..03、COMPAT-01..04、DOC-01..07；DOC 审查 README 入口 + docs 权威页）。
 
+`v0.3.0`（dsh，experimental，#52 / #53 新增）：
+
+- [ ] **CFG-DSH**：Harness profile 骨架、两条 Managed entry、provider patch、冲突/Adopt、语义 Drift、布局回退、备份/锁、dry-run 与 Shadowing 全部通过（CFG-DSH-01..18）。
+- [ ] **CLI（dsh 增项）**：命令面/护栏/Launch/experimental 提示、TTY 首次引导、Status（`Stability` 列与 JSON `experimental`）、Uninstall（默认只摘 entry 与 `--force` 删 Harness profile 守卫）全部通过（CLI-15..19）。
+- [ ] **DOCTOR（dsh 增项）**：preflight 顺序/Node 门禁/Verified version、离线 7 项四态检查/过滤/board/JSON/只读、`--network` 与 `--verify` 全部通过（DR-13..15）。
+- [ ] **MOD / PKG / RED（dsh 增项）**：dsh 6 模型映射与 `--model` 校验（MOD-07）、门禁脚本 `DSH_HOME` / 依赖 / 文档测试 D1–D6（PKG-09）、产物脱敏 / YAML 字面量 `apiKey` 打码 / 遮蔽脱敏（RED-01..03）全部通过。
+- [ ] **T2（dsh）**：COMPAT-05、SMOKE-04（核心路径全过，不允许 `accepted as blocked`）、DOC-08（docs 站硬门禁）完成并由发布经理签字。
+
 ### 4. 测试矩阵说明
 
 - **T1（PR + release 必过）**：确定性自动化测试；local mock HTTP、fake harness、临时 HOME/XDG；不依赖真实网络或真实 harness。
@@ -537,6 +720,7 @@ Canonical spec = map + 已关闭 ticket + 本 comment；`SPEC.md` 由实现 effo
 - T1 evidence 写测试文件组（实现时落到 `tests/`）。`CFG-C-01..14` 与 `CLI-05` / `CLI-08` 的 Evidence 列保留 #13 的占位文件名；实现后的覆盖分布在 `tests/config_claude.rs`、`tests/config_pi.rs`、`tests/config_kimi.rs`、`tests/cli.rs`、`tests/doctor_json.rs`、`tests/auth.rs`、`tests/status.rs` 等，逐行映射见 `RELEASE-CHECKLIST.md` 的 Known deviations。
 - T2 evidence 写进仓库根 `RELEASE-CHECKLIST.md`，列：`ID | Date | OS/arch | Harness version | Key (masked) | Result | Request ID | Notes`；DOC-01..07 的 README 入口部分另由 `tests/docs.rs` 机器断言。
 - 矩阵 canonical 在本 comment；`SPEC.md` 汇编时原样复制。AUTH-15、NFR-04、PKG-08 与 DOC-01..07 由 [#35](https://github.com/0xnicholas/tokencamp-tools/issues/35) 在 #34 README docs 入口化后修订：AUTH-15 / NFR-04 对齐 §2 的“输出脱敏 + 备份保留原文件字节”两层 API key 规则；PKG-08 与 DOC 的审查对象为 README 入口 + docs 权威页；其余行保持 #13 原文。
+- `v0.3.0`（dsh，experimental）按 [#52](https://github.com/0xnicholas/tokencamp-tools/issues/52) / [#53](https://github.com/0xnicholas/tokencamp-tools/issues/53) 追加 34 行（31 行 T1 + 3 行 T2），不改写既有 v0.1.0 121 行与既有“五个模型”行（`CFG-PI-03 / 08`、`CFG-KIMI-02 / 07`、`MOD-01 / 04 / 06`、`DR-09`；catalog 的“5 → 6”修订归 #55）。新增编号规则：`CFG-DSH-01..17`（dsh Adapter 契约）+ `CFG-DSH-18`（dsh Shadowing，沿用 `CFG-CL-05` / `CFG-PI-06` 先例）；`CLI-15..19`（CLI/Launch、TTY、Status、Uninstall 默认与 `--force`）；`DR-13..15`（dsh preflight、离线 doctor 与联网 doctor）；`MOD-07`（dsh 模型映射）；`PKG-09`（发布门禁脚本 `DSH_HOME`、YAML 依赖与文档测试 D1–D6）；`RED-01..03`（dsh 产物、YAML 字面量 `apiKey` 与遮蔽脱敏）；T2 的 `SMOKE-04`、`COMPAT-05`、`DOC-08`。
 
 ### 5. 测试矩阵
 
@@ -629,6 +813,29 @@ Canonical spec = map + 已关闭 ticket + 本 comment；`SPEC.md` 由实现 effo
 | CFG-KIMI-06 | T1 | Binary/version | fake `kimi` 缺失；版本 2.1.0 / 2.1.1 | launch / doctor | 未安装：不带 `--no-launch` exit 2；`--no-launch` 写配置 exit 0；doctor 未安装 warn；低于 2.1.1 warn，启动继续；launch 用 `-m <alias>` | `tests/config_kimi.rs`、`tests/doctor.rs` | PR+rel |
 | CFG-KIMI-07 | T1 | Models/tool loop | 5 个 alias；local mock chat/tool loop | `tcamp kimi --model ...`；mock 两轮 | 只接受 5 个 alias/canonical；非法 exit 2；`type=openai` 走 `/v1/chat/completions`；tool loop 成功；不使用 `type=anthropic` | `tests/config_kimi.rs`、`tests/mock_kimi.rs` | PR+rel |
 
+#### CFG-DSH — DeepSeek Harness (dsh) adapter
+
+| ID | Tier | Area | Precondition / Fixture | Action | Expected | Evidence | Gate |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| CFG-DSH-01 | T1 | Skeleton creation | clean `DSH_HOME`（Harness profile 目录缺失）；fake `dsh` + fake `node` ≥ 24.9；另有骨架命令返回非零的负例 | `tcamp dsh --no-launch` | fake `dsh` argv 恰为 `--profile tokencamp --from-default-profile web --dump-config`，写出 4 个 generated files 后 tcamp 写入两条 Managed entry，manifest `created_file=false`；骨架失败 → `io` exit 1，message 带退出码，hint 给出同一手动命令，不透传 dsh stderr，不写 patch/manifest | `tests/config_dsh.rs` | PR+rel |
+| CFG-DSH-02 | T1 | Missing dsh + missing Harness profile | Harness profile 目录缺失；PATH 无 `dsh` | `tcamp dsh --no-launch` | `harness_not_found` exit 2，发生在任何写入之前；hint 钉 `@deepseek-ai/dsh@{latest verified}` 并提 Node ≥ 24.9 | `tests/config_dsh.rs` | PR+rel |
+| CFG-DSH-03 | T1 | Missing dsh + existing Harness profile | 已管理的 web Harness profile 存在；PATH 无 `dsh` 与 `node` | `tcamp dsh --no-launch` | exit 0；照常更新 `cordis.patch.yml`，不调用 `dsh`、不查 Node | `tests/config_dsh.rs` | PR+rel |
+| CFG-DSH-04 | T1 | Provider patch | 已有 web Harness profile；默认或 `--base-url` | `tcamp dsh --no-launch`（首次与重复运行） | 写入 `llm-pi-ai`（`displayName: Tokencamp`、`api: openai-completions`、`baseURL: <root>/v1` 含规范化、`apiKeyEnv: TOKENCAMP_API_KEY`、provider 级 `reasoning: off`、三个路由级 `compat`、6 个模型及两个 DeepSeek 模型的 `reasoningEfforts` / `compat`）与 `agent-default-model`（默认 `deepseek/deepseek-v4.1-flash`）；patch 无 API key；相同 desired state 重复运行输出 `No changes.` 且不写不备份 | `tests/config_dsh.rs` | PR+rel |
+| CFG-DSH-05 | T1 | Models/flags | 6 个 Catalog model id；别名（如 `deepseek-v4.1-flash`）与非法值 | `tcamp dsh --no-launch --model ...` / `TOKENCAMP_MODEL=...` | 6 个 canonical id 均写入 `agent-default-model.config.model`；别名与非法值 usage exit 2、不写任何文件，hint 列出 6 个 id | `tests/config_dsh.rs` | PR+rel |
+| CFG-DSH-06 | T1 | Unowned conflict | Harness profile 目录存在但 manifest 无该 target entry | `tcamp dsh --no-launch` | `config_conflict` exit 2；零改动不写；hint 说明 `--force` 会备份并 Adopt | `tests/config_dsh.rs` | PR+rel |
+| CFG-DSH-07 | T1 | Force adopt (web) | unowned web Harness profile（`package.json` bundles 含 `@deepseek-ai/dsh-base` 与 `@deepseek-ai/dsh-web-app`），patch 含用户 entry 与注释 | `tcamp dsh --no-launch --force` | 先写 0600 备份，合并两条 Managed entry，用户 entry 与注释保留，manifest 记录 `adopted=true` | `tests/config_dsh.rs` | PR+rel |
+| CFG-DSH-08 | T1 | Non-web reject | unowned Harness profile 且 `package.json` bundles 不含 `@deepseek-ai/dsh-web-app` | `tcamp dsh --no-launch --force` | 仍报 `config_conflict` exit 2（提示仅支持 web Harness profile 且列出 bundles）；零改动不写 | `tests/config_dsh.rs` | PR+rel |
+| CFG-DSH-09 | T1 | Semantic drift | 已管理 patch 被用户经 Web UI 改 `agent-default-model`，或在 `llm-pi-ai` 内自加 provider / 手写字面量 `apiKey` | `tcamp dsh --no-launch` | warning `config_drift`，先写备份再重写两条 Managed entry 为 desired state，其它用户 entry 与注释逐字节保留 | `tests/config_dsh.rs` | PR+rel |
+| CFG-DSH-10 | T1 | Decorative `name:` ignored | dsh config-editor 给 owned entry 补 `name:` 键，或在文件别处新增用户 entry / 注释 | `tcamp dsh --no-launch` | 不判定 Drift；无 warning、无重写、`No changes.`，用户 entry 与注释原样保留 | `tests/config_dsh.rs` | PR+rel |
+| CFG-DSH-11 | T1 | Layout fallback | 合法 YAML patch 但为 flow style 或 `id` 非首键，无法按 `id` 区间可靠定位 | `tcamp dsh --no-launch` | 先备份，整文件重生成并输出 warning `patch_reformatted`，两条 Managed entry 与其余 entry 语义完整 | `tests/config_dsh.rs` | PR+rel |
+| CFG-DSH-12 | T1 | Unreadable YAML | `cordis.patch.yml` 为非法 YAML 或顶层非数组 | `tcamp dsh --no-launch`（带或不带 `--force`） | `config_unreadable` exit 2；不写、不备份，`--force` 也不救 | `tests/config_dsh.rs` | PR+rel |
+| CFG-DSH-13 | T1 | Harness profile recreated | manifest 有 dsh entry 但 Harness profile 目录已被用户删除；fake `dsh` + fake `node` ≥ 24.9 | `tcamp dsh --no-launch` | 视同缺失重建骨架并写入 patch，输出 warning `profile_recreated` | `tests/config_dsh.rs` | PR+rel |
+| CFG-DSH-14 | T1 | Backups | 多次重写 `cordis.patch.yml`（configure 更新 / Adopt / uninstall 重写） | 连续 4 次触发重写 | 每次重写前在 `backups/dsh/` 写 0600 时间戳备份、最多保留 3 份；4 个 generated files 不备份 | `tests/config_dsh.rs` | PR+rel |
+| CFG-DSH-15 | T1 | Lock & symlink | 并发运行 `tcamp dsh --no-launch`；symlink target 场景 | 并发执行与 symlink 测试 | 加锁 `dsh-cordis.patch.yml.lock`（不抢 dsh 的 `package.json.lock`）；symlink 沿用现有 `config` 引擎策略 | `tests/config_dsh.rs` | PR+rel |
+| CFG-DSH-16 | T1 | Dry-run | Harness profile 缺失与已存在两种状态；PATH 无 `dsh` / `node` | `tcamp dsh --dry-run` 与 `--dry-run --json` | 不起任何子进程、不联网、不写、不拿锁、不查 node / dsh；stdout unified diff，目录缺失时 stderr 打 `Harness profile: <path> (would be created by dsh)`；JSON 在 `changes[]` 机器可读标明骨架将由 dsh 创建 | `tests/config_dsh.rs` | PR+rel |
+| CFG-DSH-17 | T1 | No template reset | Harness profile 目录已存在（owned / unowned，带或不带 `--force`）；fake `dsh` 记录 argv | `tcamp dsh` / `tcamp dsh --force` | fake `dsh` argv 记录中绝不出现 `--from-default-profile` | `tests/config_dsh.rs` | PR+rel |
+| CFG-DSH-18 | T1 | Shadowing | `$DSH_HOME/.credentials.yaml` 含 `refs.TOKENCAMP_API_KEY`（内含假 secret）、旧扁平布局、无 ref、仅导出 `DEEPSEEK_API_KEY`、0644 权限、文件不可读/损坏、文件不存在 | `tcamp dsh`、`tcamp dsh --force`、`tcamp dsh --no-launch`、`tcamp dsh --dry-run` | 含 ref（含旧扁平布局）：Launch 报 `config_conflict` exit 2 且 `--force` 不绕过，`--no-launch` / `--dry-run` warning `shadowing_conflict` 继续；不可读/损坏：Launch `config_unreadable` exit 2，`--no-launch` / `--dry-run` warning `shadowing_unreadable`；无 ref / 不存在 / 0644 / `DEEPSEEK_API_KEY` 均不阻断；只读 key 名不改文件，假 secret 不出现在任何输出 | `tests/shadowing.rs` | PR+rel |
+
 #### CLI — 命令树、交互、JSON、退出码
 
 | ID | Tier | Area | Precondition / Fixture | Action | Expected | Evidence | Gate |
@@ -647,6 +854,11 @@ Canonical spec = map + 已关闭 ticket + 本 comment；`SPEC.md` 由实现 effo
 | CLI-12 | T1 | Missing harness | fake harness 不在 PATH；`--no-launch` | `tcamp <harness>` | 不带 `--no-launch` exit 2 给安装链接；`--no-launch` 即使缺失也写配置 exit 0；doctor 标 warn | `tests/cli.rs`、`tests/doctor.rs` | PR+rel |
 | CLI-13 | T1 | Status/uninstall | 已配置多 harness；TTY/非 TTY；`--json`；`--harness`；`--dry-run`；`--force` | `tcamp status`；`tcamp uninstall ...` | status 只本地；uninstall 默认全部、先计划、TTY 确认、`--yes` 跳过；非 TTY/JSON 无 yes exit 2；`--harness` 过滤；dry-run 只打印；保留凭据/备份/二进制；force 才删改过条目；部分失败汇总 exit 1 | `tests/cli.rs` | PR+rel |
 | CLI-14 | T1 | Language/version/help | `-V`；help；中文文档 | 各命令 | CLI/help 英文；`tcamp <semver>`；help 给 quickstart `tcamp login`→`tcamp <harness>`；文档中文、README 英文+zh-CN；无 i18n/`--lang` | `tests/cli.rs` | PR+rel |
+| CLI-15 | T1 | dsh CLI & Launch | fake `dsh` + fake `node` ≥ 24.9；已登录 | `tcamp --help`；裸 `tcamp`；`tcamp codex`；`tcamp dsh --json`；`tcamp dsh -- --no-open --port 4000`；`tcamp dsh -- --profile x` / `--from-default-profile web`；`--base-url` | `after_help`、`Detected harnesses:` 与 `tcamp codex` hint 均列 `dsh (experimental)`；`--json` + Launch exit 2 hint `--no-launch --json` / `--dry-run --json`；`--` 后出现 `--profile` 或 `--from-default-profile` usage exit 2；Launch argv 恰为 `--profile tokencamp` + 透传参数（顺序不变、无隐式 flag），env 仅含 `TOKENCAMP_API_KEY`；stderr 先打版本 warning（若有）再打 `note: dsh support is experimental and verified with dsh {verified} only` 后 exec；`--base-url` 落入 `cordis.patch.yml` | `tests/cli.rs` | PR+rel |
+| CLI-16 | T1 | dsh TTY first run | PTY 与非 TTY；无 key；无 `--json`；`--yes` | `tcamp dsh` | TTY 隐藏输入 → Auth probe → `Write it? [Y/n]`（拒绝不写不 Launch）→ 写 → Launch；`--yes` 跳过确认；非 TTY 无 key exit 2 `missing_key` + hint | `tests/cli_tty.rs`、`tests/config_tty.rs` | PR+rel |
+| CLI-17 | T1 | dsh status | dsh 未安装/已安装；目录缺失、已配置、unowned、坏 YAML | `tcamp status` 与 `tcamp status --json` | dsh 行显示 target `$DSH_HOME/profiles/tokencamp/cordis.patch.yml`；`configured/conflict` 按四态判定（缺失 `no/no`、unowned `no/yes`、已配置 `yes/no`、坏 YAML `no/yes` + warning `config_unreadable`），不评估 Drift；人类表含 `Stability` 列（老三个 `stable`、dsh `experimental`）；JSON 每个 Harness 含 `"experimental": bool` | `tests/status.rs` | PR+rel |
+| CLI-18 | T1 | dsh uninstall (default) | 已配置 dsh（含普通与 Adopted）；另有 entry 被改（语义 Drift）；`$DSH_HOME` 含 sessions / storages / logs / 凭据库与用户 entry | `tcamp uninstall --harness dsh --yes` 与不带 `--harness` | 默认按 `id` 文本拼接移除两条 Managed entry、改写前先备份、保留 patch / 4 个 generated files / 用户 entry 与注释、manifest 删 entry；Adopted 默认同样摘除；Drift entry `keep` + warning `config_drift`（`--force` 才动）；`$DSH_HOME` 根（sessions / storages / logs / 凭据库）逐字节不变；未配置时无 target | `tests/uninstall.rs` | PR+rel |
+| CLI-19 | T1 | dsh uninstall (`--force` / plan / UX) | 纯 4 个 generated files 的 Harness profile；含用户文件 / `node_modules` / `pnpm-lock.yaml` 的 Harness profile；TTY 与非 TTY | `tcamp uninstall --harness dsh --force`、`--dry-run`、`--json` | 纯 generated files `--force` 删除整个 `profiles/tokencamp/` 目录；含任何其它条目拒绝 `config_conflict` exit 2、message 列出这些条目且零改动（连 entry 也不摘）；`--dry-run` 列出 `remove`/`keep`/`delete`/`none` 与原因，`--force` 删目录以 `action: delete` 出现；非 TTY / JSON 无 `--yes` exit 2，TTY 问 `Proceed with uninstall? [y/N]`；JSON 沿用 `harnesses.dsh.targets[]`；人类输出 `Sessions: … (kept)` 与未加 `--force` 时的 `Harness profile: … (kept; re-run with --force to delete it)` | `tests/uninstall.rs`、`tests/uninstall_tty.rs` | PR+rel |
 
 #### DOCTOR — doctor 与 preflight
 
@@ -664,6 +876,9 @@ Canonical spec = map + 已关闭 ticket + 本 comment；`SPEC.md` 由实现 effo
 | DR-10 | T1 | Exit/filter | fail 数 0/1；用法错误；`--harness` 合法/非法/重复 | doctor | 0 无 fail；1 有 fail；2 仅用法错误；`--harness` 只过滤 harness 块，connection/network 始终显示；非法/重复 exit 2 | `tests/doctor.rs` | PR+rel |
 | DR-11 | T1 | JSON shape | 成功/失败报告；离网 | `doctor --json` | 恰好一个对象；`ok` 与 fail==0 同义；`key.verified` 离线 null；`checks[]` 含 id/scope/harness/status/message/hint/code/request_id；`warnings[]`；`summary` 只统计实际输出 | `tests/doctor_json.rs` | PR+rel |
 | DR-12 | T1 | Preflight | 本地检查；模型 `/v1/models/{id}`；网络不可达；404；`--no-launch`；`--dry-run` | `tcamp <harness>` | preflight 只跑 credential/base URL/binary/config/ownership/conflict/shadowing + 本次相关模型存在性（并行，总预算 2s）；404 exit 2；网络 warn 继续；不跑 auth probe/verify/`--version`；`--no-launch` 跳过 binary/shadow 阻塞但 shadow 仍 warn；`--dry-run` 不联网/不写/不拿锁/不建目录，只查 credential/base URL/config/conflict，diff 后 exit 0/2 | `tests/preflight.rs` | PR+rel |
+| DR-13 | T1 | dsh preflight | fake `dsh`（白名单内 / 外 / `--version` 垃圾）+ fake `node`（缺失 / 22.x / 23.x / ≥24.9）；Shadowing 凭据库；mock `/v1/models/{id}` 404 / 不可达；目录缺失与已存在 | `tcamp dsh`、`--no-launch`、`--dry-run` | binary 先于 Node；Node 缺失或 < 24.9.0 在任何写入前 `harness_not_found` exit 2；`--no-launch` + 有目录跳过 binary / Node / 版本；非 Verified version warning `harness_version` 继续，`--version` 垃圾不阻断；Shadowing Launch 阻断且 `--force` 不绕过、`--no-launch` 降 warning、凭据库不可读按模式报错/警告；模型 404 在骨架创建前 exit 2 且 fake `dsh` 未被调用，不可达 warning `model_check_failed` 继续；`--dry-run` 不查 node / dsh | `tests/preflight.rs` | PR+rel |
+| DR-14 | T1 | dsh doctor (offline) | 覆盖 7 个 `harness.dsh.*` check 的 pass / warn / fail / skip 场景；未安装 dsh 机器；`--harness dsh` | `tcamp doctor`、`--harness dsh`、`--json` | 7 个 check 四态符合 Implementation Decisions §6 表（`binary` 白名单 / `node` 已配置 fail 未配置 warn / `config` 本地 YAML 解析不调 `--dump-config` / `ownership` 语义 Drift / `shadowing` / `models` 离线 `6 mapped model(s)` / `backups`）；未安装 dsh 仅多一条 `warn harness.dsh.binary` 且 exit 0；有 fail → exit 1；`--harness dsh` 只过滤 harness 块；board 头为 `dsh (experimental)`，JSON `checks[].harness="dsh"` 且不新增 `experimental` 字段；全程只读（目录/patch/manifest/锁逐字节不变） | `tests/doctor.rs`、`tests/doctor_json.rs` | PR+rel |
+| DR-15 | T1 | dsh doctor (network/verify) | 已配置 dsh；mock `/v1/models/{id}` 全 200 / 任一 404 / 不可达；mock `/v1/chat/completions` | `tcamp doctor --network --harness dsh`、`tcamp doctor --verify --harness dsh` | `--network` 对 6 个 dsh 模型 id 逐个请求 `/v1/models/{id}`，全 200 pass、任一 404 或不可达 fail；`--verify` 隐含 `--network`，整次最多发一次 `POST /v1/chat/completions`（仅过滤 dsh 时 `model="deepseek/deepseek-v4.1-flash"`），无 dsh 专属 `/v1/messages` 类检查 | `tests/doctor_network.rs` | PR+rel |
 
 #### MOD — 模型映射
 
@@ -675,6 +890,7 @@ Canonical spec = map + 已关闭 ticket + 本 comment；`SPEC.md` 由实现 effo
 | MOD-04 | T1 | Kimi fields | Kimi configure | 检查 provider/models | alias 5 个；canonical model；`max_output_size=8192`；default 仅缺失/为空 | `tests/config_kimi.rs` | PR+rel |
 | MOD-05 | T1 | Precedence | `--model`、`TOKENCAMP_MODEL`、默认同时存在；env 空串 | launch | `--model` > env > 默认；只覆盖主/默认，不逐槽位；env 空视同未设置；`--model` 只影响本次启动，不改配置 | `tests/models.rs` | PR+rel |
 | MOD-06 | T1 | Validation | Claude canonical / auto / preset / family；Pi/Kimi 5 个/未暴露；`/v1/models/{id}` 404/网络失败 | launch/preflight | Claude 只接受 canonical，非法 exit 2 hint 可用 id；Pi/Kimi 只接受 5 个，非法 exit 2 hint；404 exit 2；网络 warn 继续；不静默回退 | `tests/models.rs` | PR+rel |
+| MOD-07 | T1 | dsh models | dsh configure / `--model` / `TOKENCAMP_MODEL` | 检查写入 patch 与模型校验 | 复用 6 个共享 Catalog model 顺序与 contextWindow / maxTokens，默认 `deepseek/deepseek-v4.1-flash`；`--model` / `TOKENCAMP_MODEL` 只接受 6 个 canonical id（无 alias），非法 exit 2 不写文件并列出 6 个 id；选中模型写入 `agent-default-model.config.model`；provider 级 `reasoning: off`，仅两个 DeepSeek 模型写 `reasoningEfforts`（off / high / max）与 `thinkingFormat: deepseek` / `requiresReasoningContentOnAssistantMessages: true`；vision 模型显式 `input: [text, image]` | `tests/config_dsh.rs`、`tests/models.rs` | PR+rel |
 
 #### PKG — 打包、分发、发布
 
@@ -688,6 +904,7 @@ Canonical spec = map + 已关闭 ticket + 本 comment；`SPEC.md` 由实现 effo
 | PKG-06 | T1 | Release workflow | push `v*` tag；缺 CHANGELOG 节；tag 非 main 祖先 | release.yml | `verify` fmt/clippy/test；`build` 四 target；`publish` 先 ancestor check；CHANGELOG 缺失失败；prerelease；`contents:write`；concurrency；资产齐全 | `.github/workflows/release.yml` | PR+rel |
 | PKG-07 | T1 | CI/supply | PR / 周任务 | CI | PR 矩阵 `ubuntu-latest`+`macos-15`；MSRV job；`cargo-deny` 周更；Dependabot cargo/actions；最小 permissions；`--locked`；provenance；immutability；不发 crates.io/npm | `.github/workflows/*.yml` | PR+rel |
 | PKG-08 | T1 | Docs/signing | 发布前 | 检查文档 | v1 不签名/不公证；`README.md` + `README.zh-CN.md` 作为 docs 入口：6 个 H2 中英文对齐、无 H3、无 Troubleshooting/Known limitations/Uninstall、只重复 7 项白名单（Implementation Decisions §8）与 Security 摘要，并按要求链 docs 三页（Install/Quickstart→Start，Configuration→Reference，Security→Security）；Gatekeeper、卸载、已知限制、ownership 细节只在 docs，`install.sh` 不自动去 quarantine；`SECURITY.md` 指向 Private Vulnerability Reporting；无 CONTRIBUTING/issue/PR 模板/逐文件 license header；无 updater | `tests/docs.rs`、`tests/release_workflow.rs`（SECURITY / CONTRIBUTING / license header） | PR+rel |
+| PKG-09 | T1 | dsh release gates | `v0.3.0` 发布资产、门禁脚本与文档测试 | 检查 `scripts/check-release-gates.sh`、依赖与 README / CHANGELOG | 门禁脚本隔离环境含 `DSH_HOME` 并建目录；延迟（启动 p95 ≤ 100ms、离线 p95 ≤ 500ms）与体积（未压缩 ≤ 15 MiB / `tar.gz` ≤ 6 MiB）门槛不变，不新增“装了 dsh 的 doctor”门禁；YAML 依赖通过 `deny.toml`；README EN / ZH 与 CHANGELOG 通过文档测试改动项 D1–D6（含两语 experimental 标记） | `tests/packaging.rs`、`tests/perf.rs`、`tests/docs.rs` | PR+rel |
 
 #### NFR — 非功能
 
@@ -697,6 +914,14 @@ Canonical spec = map + 已关闭 ticket + 本 comment；`SPEC.md` 由实现 effo
 | NFR-02 | T1 | Binary size | release artifacts | 测量 | 未压缩 ≤15 MiB/target；`tar.gz` ≤6 MiB/target；release 硬门禁 | `.github/workflows/release.yml` | rel |
 | NFR-03 | T1 | No telemetry | 离线命令；dead proxy；静态审计 | 运行命令 | 除 login/doctor `--network`/`--verify`/preflight 模型检查外，0 出站请求；无更新检查/分析；dead proxy 下离线命令正常 | `tests/nfr.rs` | PR+rel |
 | NFR-04 | T1 | Redaction | sentinel key；全命令/JSON/diff/备份 | 扫描输出 | 完整 key 不出现在 stdout/stderr/JSON/diff；`tcamp` 生成的日志/错误/hint 同样不含 key；变更前备份按原文件字节保存（`0600`），可含用户预置的字面量 API key，但不含 `tcamp` 保存的 API key；掩码 `sk-…` + 后 4 位；request_id 仅 JSON/`-v` | `tests/redaction.rs` | PR+rel |
+
+#### RED — 脱敏增项（dsh）
+
+| ID | Tier | Area | Precondition / Fixture | Action | Expected | Evidence | Gate |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| RED-01 | T1 | dsh key boundary | sentinel API key；fake `dsh`（含骨架失败向 stderr 输出敏感串的负例） | `tcamp dsh`、`--no-launch`、`--dry-run`、骨架失败 | sentinel key 不出现在 `cordis.patch.yml`、manifest、备份、锁文件、stdout / stderr / JSON；骨架生成失败时不透传 dsh 的 stderr | `tests/redaction.rs`、`tests/config_dsh.rs` | PR+rel |
+| RED-02 | T1 | YAML literal `apiKey` | patch 中用户 entry 或 drifted entry 含 YAML 冒号形态字面量 `apiKey: sk-...` | `tcamp dsh --dry-run`、`--dry-run --json`、`tcamp uninstall --harness dsh --dry-run` | dry-run diff、JSON diff 与 uninstall 计划 / warning 中字面量 `apiKey: sk-...` 全部被打码，完整值永不出现 | `tests/redaction.rs` | PR+rel |
+| RED-03 | T1 | Shadowing redaction | `$DSH_HOME/.credentials.yaml` 的 `TOKENCAMP_API_KEY` ref 放入假 secret 值 | `tcamp dsh`、`--no-launch`、`tcamp doctor --harness dsh` | 检测只读 key 名不读值；错误、warning 与 doctor 输出只提路径与 ref 名，假 secret 不出现在 stdout / stderr / JSON | `tests/shadowing.rs`、`tests/redaction.rs` | PR+rel |
 
 #### NEG — 负向与范围边界
 
@@ -714,6 +939,7 @@ Canonical spec = map + 已关闭 ticket + 本 comment；`SPEC.md` 由实现 effo
 | SMOKE-01 | T2 | Pi | 干净临时 HOME/XDG/PI_CODING_AGENT_DIR；真实 key；Pi 1.4.0/current | login → `tcamp pi --no-launch` → `tcamp pi -- -p 'Reply with exactly TCAMP_SMOKE_OK and nothing else.'` | exit 0；stdout 含 `TCAMP_SMOKE_OK`；stderr 无 `error:`；记录版本/掩码 key/request_id；单次 <$0.01 | `RELEASE-CHECKLIST.md#SMOKE-01` | rel |
 | SMOKE-02 | T2 | Kimi | 干净临时 HOME/XDG/KIMI_CODE_HOME；真实 key；Kimi 2.1.1/current | login → `tcamp kimi --no-launch` → `tcamp kimi -- -p 'Reply with exactly TCAMP_SMOKE_OK and nothing else.'` | exit 0；stdout 含 `TCAMP_SMOKE_OK`；stderr 无 `error:`；记录版本/掩码 key/request_id；单次 <$0.01 | `RELEASE-CHECKLIST.md#SMOKE-02` | rel |
 | SMOKE-03 | T2 | Claude (deferred) | 无 anthropic deployment；若 ops 补了 `deepseek/deepseek-v4.1-flash` 或 `deepseek/deepseek-v4-pro` | 同流程 `claude -p` | 默认记录 `deferred`，触发条件“ops 添加 anthropic deployment”，owner 发布经理/ops；补测时 exit 0、stdout 含 `TCAMP_SMOKE_OK`、单次 <$0.01；未补测不算失败 | `RELEASE-CHECKLIST.md#SMOKE-03` | rel |
+| SMOKE-04 | T2 | dsh (experimental) | COMPAT-05 通过的 Verified version；真实 tokencamp key；Node ≥ 24.9；可运行桌面 / 浏览器；干净临时 HOME / XDG / `DSH_HOME` | `tcamp login` → `tcamp dsh`（Web UI）跑流式对话、读文件 + 改文件 / 跑命令的一轮 thinking-disabled tool loop、`tcamp dsh --model deepseek/deepseek-v4-pro` 与 `--model tokencamp/auto` 切换；按 Implementation Decisions §8 检查非核心能力子项，并确认最终 patch（`reasoning: off`）下 High / Max 的可选性与 warn 行为 | 核心路径 / 非核心能力按 Implementation Decisions §8 判定（核心路径全过，任一 fail 即 dsh NO-GO；非核心 fail 判为条件 GO 并写入限制与重验触发条件）；**不允许 `accepted as blocked`**；记录日期、OS/arch、dsh 版本、Node 版本、key 掩码、request_id（原始截图/日志可引用 #42 证据资产） | `RELEASE-CHECKLIST.md#SMOKE-04` | rel |
 
 #### COMPAT — T2 真实 harness 版本兼容
 
@@ -723,6 +949,7 @@ Canonical spec = map + 已关闭 ticket + 本 comment；`SPEC.md` 由实现 effo
 | COMPAT-02 | T2 | Pi | 真实 Pi 1.4.0 + current | `tcamp pi --no-launch`；launch | models.json 被真实 Pi 解析；provider/model 可选；不写坏 JSONC | `RELEASE-CHECKLIST.md#COMPAT-02` | rel |
 | COMPAT-03 | T2 | Kimi | 真实 Kimi 2.1.1 + current | `tcamp kimi --no-launch`；launch | config.toml 被真实 Kimi 解析；alias 可选；`max_output_size` 生效 | `RELEASE-CHECKLIST.md#COMPAT-03` | rel |
 | COMPAT-04 | T2 | OS/paths | macOS + Linux（至少一个 x86_64 和一个 arm64） | 检查路径/权限/symlink/flock | 路径变量、0700/0600、symlink、flock 行为符合 CFG-C-01..05 | `RELEASE-CHECKLIST.md#COMPAT-04` | rel |
+| COMPAT-05 | T2 | dsh (experimental) | 真实 `@deepseek-ai/dsh`（Verified version 白名单每个版本各跑一次）、Node ≥ 24.9、合成 key、隔离 `DSH_HOME` | `tcamp dsh --no-launch`；`dsh --profile tokencamp --dump-config`；`tcamp dsh -- --version`；`tcamp status` / `tcamp doctor` | 写出 4 个 generated files + 两条 Managed entry；`--dump-config` exit 0 且输出含 `providers.tokencamp` 与 6 个模型；`--version` 打印预期版本；`harness.dsh.binary` 与 `harness.dsh.node` pass；记录 Node 与 dsh 版本 | `RELEASE-CHECKLIST.md#COMPAT-05` | rel |
 
 #### DOC — 文档验收
 
@@ -735,6 +962,7 @@ Canonical spec = map + 已关闭 ticket + 本 comment；`SPEC.md` 由实现 effo
 | DOC-05 | T2 | Security/limits | README EN/zh-CN + docs Security + SECURITY.md | 审查 | README 保留安全摘要（`0600`/`0700`、原子写、拒绝 symlink、Launch 注入、字面量 API key（README 称 `literal key`）备份 caveat、运行中的 Harness 保留旧 key 直到重启、Portal 吊销、无 telemetry/更新检查）并链 docs 与 `SECURITY.md`；docs 覆盖凭据路径/`0600`、key 只在启动注入、Portal 吊销、uninstall 不删凭据、Known limitations（Codex、Claude live smoke、Windows、无 keyring/热轮换/项目级）；README 不保留 Known limitations | `tests/docs.rs`、`RELEASE-CHECKLIST.md#DOC-05` | rel |
 | DOC-06 | T2 | Uninstall | docs Reference › Uninstall；README EN/zh-CN 无该章节 | 审查 | docs 覆盖 `tcamp uninstall` 清理配置、保留凭据/备份、提示 `rm "$(command -v tcamp)"`、不提供 updater；README 只保留白名单中的 `no updater, re-run the installer` 句，不保留卸载细节 | `tests/docs.rs`、`RELEASE-CHECKLIST.md#DOC-06` | rel |
 | DOC-07 | T2 | Terminology/parity | README EN/zh-CN + docs + SPEC.md | 审查 | 全部使用 `GLOSSARY.md` 术语，不用禁用同义词；README 无 H3、语言切换与 `v0.1` / `[SPEC.md]` / `[GLOSSARY.md]` 链接存在，英文/中文 6 个 H2 对齐、docs 链接与白名单事实一致；docs 为唯一权威，README 只做入口、白名单重复与 Security 摘要；CLI 输出英文 | `tests/docs.rs`、`RELEASE-CHECKLIST.md#DOC-07` | rel |
+| DOC-08 | T2 | dsh docs (hard gate) | `v0.3.0` 候选：README EN/zh-CN + tokencamp-www docs（Start / Reference / Troubleshooting / Security） | 审查并运行 `tests/docs.rs` | README EN / ZH 通过文档测试改动项 D1–D6（首段 `v0.3` 与 `DeepSeek Harness (experimental)`、pin `TCAMP_VERSION=v0.3.0` 恰好一次、五行 quickstart、四行 Config target 表、签名句 `Releases are not signed or notarized.`、两语标 experimental、CHANGELOG 含 `[0.2.0]` / `[0.3.0]`）且其余不动；docs 四页覆盖 #52 §14 全部 dsh 内容（Node 前提、遮蔽、`--force` Adopt、卸载死角、限制与毕业条件）；**硬门禁**：docs 无 dsh 页不发 `v0.3.0`（owner：release manager） | `tests/docs.rs`、`RELEASE-CHECKLIST.md#DOC-08` | rel |
 
 ### 6. 真实 smoke 操作定义（T2）
 
@@ -747,6 +975,7 @@ Canonical spec = map + 已关闭 ticket + 本 comment；`SPEC.md` 由实现 effo
 5. 断言 exit 0、stdout 含 `TCAMP_SMOKE_OK`、stderr 无 `error:`；在 `RELEASE-CHECKLIST.md` 记录 harness 版本、掩码 key、request_id（有的话）、成本。
 6. Claude 默认 `deferred`；触发条件 = ops 在目标环境添加 `provider_type: anthropic` deployment（`deepseek/deepseek-v4.1-flash` 或 `deepseek/deepseek-v4-pro`，base URL `https://api.deepseek.com/anthropic`）；owner = 发布经理/ops。未补测不阻塞 v1。
 7. 成本上限：每个 harness 单次 <$0.01，整个 v1 验收 <$0.03；用默认主模型 `zhipu/glm-5.3`，不用 `auto`/强模型。
+8. **dsh（`SMOKE-04`，`v0.3.0`）**：从干净临时 `HOME`、`XDG_CONFIG_HOME`、`XDG_STATE_HOME`、`DSH_HOME` 开始，使用 COMPAT-05 通过的 Verified version、Node ≥ 24.9 与真实 tokencamp key；依次执行 `tcamp login` → `tcamp dsh`（Web UI），按 Implementation Decisions §8 的核心路径（流式对话、thinking-disabled tool loop、`--model` 切 `deepseek/deepseek-v4-pro` 与 `tokencamp/auto` 等）与非核心能力规则验收，并确认最终 patch（`reasoning: off`）下 High / Max 的可选性与 warn 行为。**SMOKE-04 不允许 `accepted as blocked`**。
 
 ### 7. 非功能门槛执行方式
 
@@ -774,6 +1003,11 @@ Canonical spec = map + 已关闭 ticket + 本 comment；`SPEC.md` 由实现 effo
 | [确认 Anthropic deployment（Claude Code 前置）](https://github.com/0xnicholas/tokencamp-tools/issues/15) | CFG-CL-06、CFG-CL-07、SMOKE-03、COMPAT-01、DOC-04、DOC-05 |
 | [Codex 的 v1 支持设计](https://github.com/0xnicholas/tokencamp-tools/issues/16) | NEG-01、DOC-05 |
 | [Tokencamp 工具包 · 第一件工具：tcamp harness 配置器](https://github.com/0xnicholas/tokencamp-tools/issues/1) | NFR-03、NEG-03、NEG-04、DOC-06 |
+| [dsh Adapter 契约](https://github.com/0xnicholas/tokencamp-tools/issues/38) | CFG-DSH-01..17、MOD-07、COMPAT-05 |
+| [dsh CLI / 生命周期契约](https://github.com/0xnicholas/tokencamp-tools/issues/40) | CFG-DSH-01..18、CLI-15..19、DR-13..15、RED-01..03 |
+| [dsh 文档、版本与 experimental 发布门禁](https://github.com/0xnicholas/tokencamp-tools/issues/41) | PKG-09、COMPAT-05、SMOKE-04、DOC-08 |
+| [dsh 真实 E2E 与 thinking 兼容性](https://github.com/0xnicholas/tokencamp-tools/issues/42) / [#44](https://github.com/0xnicholas/tokencamp-tools/issues/44) / [#43](https://github.com/0xnicholas/tokencamp-tools/issues/43) | CFG-DSH-04、MOD-07、COMPAT-05、SMOKE-04 |
+| [SPEC: tcamp dsh（experimental）支持与 deepseek-v4.1-flash catalog](https://github.com/0xnicholas/tokencamp-tools/issues/52) | CFG-DSH-01..18、CLI-15..19、DR-13..15、MOD-07、PKG-09、RED-01..03、COMPAT-05、SMOKE-04、DOC-08 |
 
 ### 9. Deferred / 明确不做
 
@@ -782,4 +1016,15 @@ Canonical spec = map + 已关闭 ticket + 本 comment；`SPEC.md` 由实现 effo
 - **T3 nightly**：可选，不设发布门槛。
 - 其余边界沿用 map 的 **Out of scope**：不改 tokencamp-pro、不做代理/网关、不接 keyring、不做项目级配置、不支持 Windows/OpenCode/Codex、不做 GUI/用量/遥测。
 - `RELEASE-CHECKLIST.md` 由实现 effort 创建，列：`ID | Date | OS/arch | Harness version | Key (masked) | Result | Request ID | Notes`。
+- **`v0.3.0`（dsh）Deferred（owner + 触发条件，#52 §17）**：
+
+| 项 | owner | 触发条件 |
+| --- | --- | --- |
+| tokencamp-pro 增加 `reasoning_content` 往返（`Message` / `Delta` + flatten `extra`；spec 见 #44 §9） | tokencamp-pro | 字段发布后新开 effort 重评 dsh thinking（High / Max 可转为“可用”） |
+| Kimi 暴露 `deepseek/deepseek-v4.1-flash` | #46 的真实 key Smoke | Smoke 通过 |
+| Pi 的 `deepseek-v4-pro` 存量 reasoning replay 缺陷 | 未来独立 effort | 本 effort 明确不修 |
+| `tokencamp/auto` 本地 502 vs 主干的诊断 | 实现 effort backlog | 实现期顺手跑；主干坏则提 tokencamp-pro issue，docs 措辞不回调 |
+| Verified version 白名单终值 | 实现 effort | tcamp 侧 COMPAT-05 + SMOKE-04 复核后 |
+| dsh 后续 preview 的配置迁移策略 | 本仓库 | dsh 实际发布 breaking change 后 |
+| experimental 毕业 | release manager | 实现决策 §8 的毕业条件（dsh 稳定版 + COMPAT-05 / SMOKE-04 + docs 同步） |
 
