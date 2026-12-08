@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{self, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::ColorChoice as ClapColorChoice;
@@ -243,15 +244,15 @@ fn dispatch(cli: Cli) -> Result<u8, TcampError> {
             Ok(0)
         }
         Command::Claude(args) => {
-            configure_claude(args, cli.json)?;
+            configure(Harness::Claude, args, cli.json)?;
             Ok(0)
         }
         Command::Pi(args) => {
-            configure_pi(args, cli.json)?;
+            configure(Harness::Pi, args, cli.json)?;
             Ok(0)
         }
         Command::Kimi(args) => {
-            configure_kimi(args, cli.json)?;
+            configure(Harness::Kimi, args, cli.json)?;
             Ok(0)
         }
         Command::Doctor(args) => crate::doctor::run(
@@ -497,243 +498,46 @@ fn print_dry_run(
     Ok(())
 }
 
-fn configure_claude(args: HarnessArgs, json: bool) -> Result<(), TcampError> {
-    let mut connection = credentials::resolve_connection(args.base_url.as_deref())?;
-    let selection = models::resolve_claude_model(args.model.as_deref())?;
-    if !args.no_launch && !args.dry_run {
-        connection = credentials::ensure_launch_key(connection, terminal::is_interactive())?;
+fn configure(harness: Harness, args: HarnessArgs, json: bool) -> Result<(), TcampError> {
+    match harness {
+        Harness::Claude => run_configure(ClaudeFlow::default(), args, json),
+        Harness::Pi => run_configure(PiFlow::default(), args, json),
+        Harness::Kimi => run_configure(KimiFlow::default(), args, json),
     }
-    let connection = connection.require_key()?;
-    let target = config::claude_overlay_path()?;
-    let desired_text = claude::desired_overlay(&connection.base_url, models::DEFAULT_MAIN_MODEL);
-    let desired = move |_existing: &config::TargetContents| Ok(desired_text.clone().into_bytes());
-    let model_ids = models::claude_model_ids(&selection.main);
-
-    let mut warnings = connection.warnings.clone();
-    if !args.dry_run && !args.no_launch {
-        let _ = harness::launch::require_binary(Harness::Claude)?;
-    }
-
-    let shadowing = claude::inspect_shadowing();
-    if args.dry_run || args.no_launch {
-        for conflict in &shadowing.conflicts {
-            warnings.push(Warning::new("shadowing_conflict", conflict.message()));
-        }
-        for problem in &shadowing.unreadable {
-            warnings.push(Warning::new("shadowing_unreadable", problem.message()));
-        }
-        warnings.extend(shadowing.warnings);
-    } else {
-        if !shadowing.conflicts.is_empty() {
-            let message = shadowing
-                .conflicts
-                .iter()
-                .map(|conflict| conflict.message())
-                .collect::<Vec<_>>()
-                .join("; ");
-            return Err(TcampError::config_conflict(
-                message,
-                "remove the setting from the Claude settings file, or use a separate Claude profile; `--force` does not bypass shadowing",
-            ));
-        }
-        if !shadowing.unreadable.is_empty() {
-            let message = shadowing
-                .unreadable
-                .iter()
-                .map(|problem| problem.message())
-                .collect::<Vec<_>>()
-                .join("; ");
-            return Err(TcampError::config_unreadable(
-                message,
-                "make the Claude settings readable or remove them and try again; tcamp cannot rule out credential shadowing",
-            ));
-        }
-        warnings.extend(shadowing.warnings);
-    }
-
-    if !args.dry_run {
-        let existing = config::read_target(&target)?;
-        if let Some(contents) = existing.contents.as_deref() {
-            let ownership = claude::overlay_ownership(contents, &target)?;
-            if ownership == claude::OverlayOwnership::Unowned && !args.force {
-                return Err(claude::unowned_conflict(&target));
-            }
-        }
-        config::manifest::Manifest::load()?;
-
-        let api_key = credentials::require_launch_key(&connection.base_url)?;
-        let model_check =
-            harness::preflight::check_models(&connection.base_url, &api_key, &model_ids);
-        if !model_check.missing.is_empty() {
-            return Err(TcampError::usage(
-                format!(
-                    "the model(s) {} were not found at {}",
-                    model_check.missing.join(", "),
-                    connection.base_url
-                ),
-                "pass a different main model with `--model`, or upgrade tcamp when the curated catalog changes",
-            ));
-        }
-        warnings.extend(model_check.warnings);
-    }
-
-    let target_for_inspect = target.clone();
-    let force = args.force;
-    let inspect = move |existing: &config::TargetContents,
-                        entry: Option<&config::manifest::ManifestEntry>|
-          -> Result<config::engine::Inspection, TcampError> {
-        let ownership = existing
-            .contents
-            .as_deref()
-            .map(|contents| claude::overlay_ownership(contents, &target_for_inspect))
-            .transpose()?;
-
-        if ownership == Some(claude::OverlayOwnership::Unowned) && !force {
-            return Err(claude::unowned_conflict(&target_for_inspect));
-        }
-
-        let drift = ownership == Some(claude::OverlayOwnership::Owned)
-            && entry
-                .and_then(|entry| entry.last_written_hash.as_deref())
-                .zip(existing.contents.as_deref())
-                .is_some_and(|(previous, contents)| {
-                    previous != config::manifest::hash_bytes(contents)
-                });
-
-        Ok(config::engine::Inspection {
-            drift,
-            adopted: ownership == Some(claude::OverlayOwnership::Unowned) && force,
-            model_ids: models::claude_model_ids(models::DEFAULT_MAIN_MODEL),
-            provider_entry: None,
-            defaults: std::collections::BTreeMap::new(),
-        })
-    };
-
-    let prompt = !json && !args.yes && terminal::is_tty();
-    let outcome = config::engine::converge(config::engine::Request {
-        harness: claude::HARNESS_ID,
-        target: target.clone(),
-        desired: &desired,
-        dry_run: args.dry_run,
-        prompt,
-        inspect: &inspect,
-    })?;
-
-    warnings.extend(outcome.warnings);
-
-    if args.dry_run {
-        let action = outcome.action.as_str();
-        return print_dry_run(
-            connection,
-            claude::HARNESS_ID,
-            target.clone(),
-            action,
-            vec![ChangeReport {
-                path: target.display().to_string(),
-                action,
-                diff: outcome.diff.unwrap_or_default(),
-            }],
-            warnings,
-            json,
-        );
-    }
-
-    let harnesses = harness_report(claude::HARNESS_ID, &target, outcome.action.as_str(), true);
-
-    if json {
-        return output::print_json(&SuccessReport {
-            ok: true,
-            base_url: Some(connection.base_url),
-            key: key_report(
-                connection.masked_key,
-                connection.source,
-                connection.verified_at,
-            ),
-            harnesses,
-            warnings: warning_reports(&warnings),
-        });
-    }
-
-    print_warnings(&warnings);
-
-    if outcome.declined {
-        println!("No changes.");
-        return Ok(());
-    }
-
-    if args.no_launch {
-        if outcome.action == config::engine::Action::None {
-            println!("No changes.");
-        } else {
-            println!("Configured claude: {}", target.display());
-        }
-        return Ok(());
-    }
-
-    if outcome.action != config::engine::Action::None {
-        eprintln!("Configured claude: {}", target.display());
-    }
-    launch_claude(&args, &target, &connection.base_url, &selection)
 }
 
-fn launch_claude(
-    args: &HarnessArgs,
-    target: &std::path::Path,
-    base_url: &str,
-    selection: &models::ClaudeModelSelection,
+/// The Configure/Launch pipeline shared by every harness: resolve the active
+/// connection, pick the model, take the key, resolve the target, check the
+/// binary when launching, run the shadowing and pre-write checks, converge,
+/// then print the declined / dry-run / JSON / `--no-launch` output tail and
+/// launch. Harness-specific steps are the named [`ConfigureFlow`] methods.
+fn run_configure<F: ConfigureFlow>(
+    mut flow: F,
+    args: HarnessArgs,
+    json: bool,
 ) -> Result<(), TcampError> {
-    let binary = harness::launch::require_binary(Harness::Claude)?;
-    let api_key = credentials::require_launch_key(base_url)?;
-    let argv = claude::launch_args(target, &args.harness_args, selection);
-    let environment = claude::launch_environment(&api_key, selection);
-
-    eprintln!("{}", claude::MESSAGES_UNVERIFIED_HINT);
-    eprintln!("Launching claude ...");
-    harness::launch::exec(Harness::Claude, &binary, &argv, &environment)
-}
-
-fn configure_pi(args: HarnessArgs, json: bool) -> Result<(), TcampError> {
+    let harness = flow.harness();
     let mut connection = credentials::resolve_connection(args.base_url.as_deref())?;
-    let selection = pi::resolve_model(args.model.as_deref())?;
+    flow.resolve_model(args.model.as_deref())?;
     if !args.no_launch && !args.dry_run {
         connection = credentials::ensure_launch_key(connection, terminal::is_interactive())?;
     }
     let connection = connection.require_key()?;
-    let paths = pi::paths()?;
-    let model_ids = vec![selection.model.clone()];
+    flow.resolve_paths()?;
 
     let mut warnings = connection.warnings.clone();
     if !args.dry_run && !args.no_launch {
-        let _ = harness::launch::require_binary(Harness::Pi)?;
+        let _ = harness::launch::require_binary(harness)?;
     }
 
-    let shadowing = pi::inspect_shadowing()?;
-    if args.dry_run || args.no_launch {
-        warnings.extend(shadowing.warnings());
-    } else if !shadowing.is_empty() {
-        return Err(shadowing.error());
-    }
-
-    let settings_target = paths.settings.clone();
-    let settings_existing = config::read_target(&settings_target)?;
-    let settings_merge =
-        pi::merge_settings(settings_existing.contents.as_deref(), &settings_target)?;
-    let settings_written = settings_merge.contents.is_some();
+    flow.check_shadowing(&args, &mut warnings)?;
+    flow.prepare()?;
 
     if !args.dry_run {
-        let existing = config::read_target(&paths.models)?;
-        let manifest = config::manifest::Manifest::load()?;
-        let key = existing.resolved.path.display().to_string();
-        pi::inspect_models(
-            existing.contents.as_deref(),
-            &paths.models,
-            manifest.targets.get(&key),
-            args.force,
-        )?;
-
+        flow.precheck_write(&args)?;
         let api_key = credentials::require_launch_key(&connection.base_url)?;
         let model_check =
-            harness::preflight::check_models(&connection.base_url, &api_key, &model_ids);
+            harness::preflight::check_models(&connection.base_url, &api_key, &flow.model_ids());
         if !model_check.missing.is_empty() {
             return Err(TcampError::usage(
                 format!(
@@ -741,36 +545,28 @@ fn configure_pi(args: HarnessArgs, json: bool) -> Result<(), TcampError> {
                     model_check.missing.join(", "),
                     connection.base_url
                 ),
-                "pass a different model with `--model`, or upgrade tcamp when the curated catalog changes",
+                flow.model_check_hint(),
             ));
         }
         warnings.extend(model_check.warnings);
     }
 
-    let models_target = paths.models.clone();
-    let base_url = connection.base_url.clone();
-    let desired = move |existing: &config::TargetContents| {
-        pi::merge_models(existing.contents.as_deref(), &models_target, &base_url)
+    // The desired/inspect closures borrow `flow` and `connection`; drop them
+    // once converge is done so the later flow hooks can take `flow` mutably.
+    let outcome = {
+        let desired = flow.desired(&connection.base_url);
+        let inspect = flow.inspect(args.force);
+        let prompt = !json && !args.yes && terminal::is_tty();
+        config::engine::converge(config::engine::Request {
+            harness: harness.id(),
+            target: flow.primary_target().to_path_buf(),
+            desired: &desired,
+            dry_run: args.dry_run,
+            prompt,
+            inspect: &inspect,
+        })?
     };
-
-    let inspect_target = paths.models.clone();
-    let force = args.force;
-    let inspect = move |existing: &config::TargetContents,
-                        entry: Option<&config::manifest::ManifestEntry>|
-          -> Result<config::engine::Inspection, TcampError> {
-        pi::inspect_models(existing.contents.as_deref(), &inspect_target, entry, force)
-    };
-
-    let prompt = !json && !args.yes && terminal::is_tty();
-    let outcome = config::engine::converge(config::engine::Request {
-        harness: pi::HARNESS_ID,
-        target: paths.models.clone(),
-        desired: &desired,
-        dry_run: args.dry_run,
-        prompt,
-        inspect: &inspect,
-    })?;
-    warnings.extend(outcome.warnings);
+    warnings.extend(outcome.warnings.clone());
 
     if outcome.declined {
         if json {
@@ -782,7 +578,7 @@ fn configure_pi(args: HarnessArgs, json: bool) -> Result<(), TcampError> {
                     connection.source,
                     connection.verified_at,
                 ),
-                harnesses: harness_report(pi::HARNESS_ID, &paths.models, "none", true),
+                harnesses: harness_report(harness.id(), flow.primary_target(), "none", true),
                 warnings: warning_reports(&warnings),
             });
         }
@@ -791,18 +587,447 @@ fn configure_pi(args: HarnessArgs, json: bool) -> Result<(), TcampError> {
         return Ok(());
     }
 
-    let settings_outcome = if settings_written {
-        let settings_target = paths.settings.clone();
+    let mut tail = ConvergeTail {
+        primary_action: outcome.action,
+        changed: outcome.action != config::engine::Action::None,
+        changes: vec![ChangeReport {
+            path: flow.primary_target().display().to_string(),
+            action: outcome.action.as_str(),
+            diff: outcome.diff.clone().unwrap_or_default(),
+        }],
+    };
+    flow.after_converge(&outcome, &mut tail, &mut warnings, &args)?;
+
+    if args.dry_run {
+        return print_dry_run(
+            connection,
+            harness.id(),
+            flow.primary_target().to_path_buf(),
+            tail.primary_action.as_str(),
+            tail.changes,
+            warnings,
+            json,
+        );
+    }
+
+    if json {
+        return output::print_json(&SuccessReport {
+            ok: true,
+            base_url: Some(connection.base_url),
+            key: key_report(
+                connection.masked_key,
+                connection.source,
+                connection.verified_at,
+            ),
+            harnesses: harness_report(
+                harness.id(),
+                flow.primary_target(),
+                tail.primary_action.as_str(),
+                true,
+            ),
+            warnings: warning_reports(&warnings),
+        });
+    }
+
+    if args.no_launch {
+        print_warnings(&warnings);
+        if tail.changed {
+            println!(
+                "Configured {}: {}",
+                harness.id(),
+                flow.primary_target().display()
+            );
+        } else {
+            println!("No changes.");
+        }
+        return Ok(());
+    }
+
+    let launch_binary = flow.before_launch(&mut warnings)?;
+    print_warnings(&warnings);
+    if tail.changed {
+        eprintln!(
+            "Configured {}: {}",
+            harness.id(),
+            flow.primary_target().display()
+        );
+    }
+    flow.launch(launch_binary.as_deref(), &args, &connection)
+}
+
+/// The converged result as rendered by the output tail. [`ConfigureFlow::
+/// after_converge`] may amend all three fields; pi's settings converge does.
+struct ConvergeTail {
+    primary_action: config::engine::Action,
+    changed: bool,
+    changes: Vec<ChangeReport>,
+}
+
+/// One harness's share of the [`run_configure`] pipeline.
+///
+/// The pipeline owns the step order; each method is the single place a
+/// harness may differ. Steps only some harnesses need default to a no-op.
+trait ConfigureFlow {
+    fn harness(&self) -> Harness;
+
+    /// Resolve `--model` / `TOKENCAMP_MODEL` into the harness selection.
+    fn resolve_model(&mut self, explicit: Option<&str>) -> Result<(), TcampError>;
+
+    /// Resolve the write targets from the environment.
+    fn resolve_paths(&mut self) -> Result<(), TcampError>;
+
+    /// The target reported as the harness's primary config entry.
+    fn primary_target(&self) -> &std::path::Path;
+
+    /// Model ids verified against the tokencamp catalog before writing.
+    fn model_ids(&self) -> Vec<String>;
+
+    /// Hint on the "models not found" usage error.
+    fn model_check_hint(&self) -> &'static str;
+
+    /// Credential-shadowing preflight. Conflicts error on the launch path and
+    /// downgrade to warnings for dry-run and `--no-launch`.
+    fn check_shadowing(
+        &self,
+        _args: &HarnessArgs,
+        _warnings: &mut Vec<Warning>,
+    ) -> Result<(), TcampError> {
+        Ok(())
+    }
+
+    /// Eager precomputation that runs in every mode (even dry-run) because it
+    /// can fail: pi parses settings.json here to decide whether its settings
+    /// converge runs at all.
+    fn prepare(&mut self) -> Result<(), TcampError> {
+        Ok(())
+    }
+
+    /// Ownership/manifest preflight before writing; skipped on dry-run.
+    fn precheck_write(&self, args: &HarnessArgs) -> Result<(), TcampError>;
+
+    /// The desired target contents handed to the converge engine.
+    fn desired<'a>(&'a self, base_url: &'a str) -> Box<config::engine::DesiredFn<'a>>;
+
+    /// Ownership/drift inspection handed to the converge engine.
+    fn inspect<'a>(&'a self, force: bool) -> Box<config::engine::InspectFn<'a>>;
+
+    /// Post-converge hook, after a decline short-circuits and before the
+    /// output tail: pi converges settings.json here and amends the tail.
+    fn after_converge(
+        &mut self,
+        _outcome: &config::engine::Outcome,
+        _tail: &mut ConvergeTail,
+        _warnings: &mut Vec<Warning>,
+        _args: &HarnessArgs,
+    ) -> Result<(), TcampError> {
+        Ok(())
+    }
+
+    /// Launch preflight: resolve the binary and push the version-floor
+    /// warning. `None` skips the gate; the harness then resolves the binary
+    /// itself inside `launch`.
+    fn before_launch(
+        &mut self,
+        warnings: &mut Vec<Warning>,
+    ) -> Result<Option<PathBuf>, TcampError> {
+        let harness = self.harness();
+        let binary = harness::launch::require_binary(harness)?;
+        if let Some(warning) =
+            harness::launch::version_warning(harness, &binary, harness.min_version())
+        {
+            warnings.push(warning);
+        }
+        Ok(Some(binary))
+    }
+
+    /// Execute the harness binary.
+    fn launch(
+        &self,
+        launch_binary: Option<&std::path::Path>,
+        args: &HarnessArgs,
+        connection: &ConnectionContext,
+    ) -> Result<(), TcampError>;
+}
+
+/// claude writes a fully tcamp-owned settings overlay; ownership is keyed on
+/// the `_tcamp` marker rather than a manifest provider entry.
+#[derive(Default)]
+struct ClaudeFlow {
+    target: Option<PathBuf>,
+    selection: Option<models::ClaudeModelSelection>,
+}
+
+impl ConfigureFlow for ClaudeFlow {
+    fn harness(&self) -> Harness {
+        Harness::Claude
+    }
+
+    fn resolve_model(&mut self, explicit: Option<&str>) -> Result<(), TcampError> {
+        self.selection = Some(models::resolve_claude_model(explicit)?);
+        Ok(())
+    }
+
+    fn resolve_paths(&mut self) -> Result<(), TcampError> {
+        self.target = Some(config::claude_overlay_path()?);
+        Ok(())
+    }
+
+    fn primary_target(&self) -> &std::path::Path {
+        self.target.as_ref().expect("paths resolved")
+    }
+
+    fn model_ids(&self) -> Vec<String> {
+        models::claude_model_ids(&self.selection.as_ref().expect("model resolved").main)
+    }
+
+    fn model_check_hint(&self) -> &'static str {
+        "pass a different main model with `--model`, or upgrade tcamp when the curated catalog changes"
+    }
+
+    fn check_shadowing(
+        &self,
+        args: &HarnessArgs,
+        warnings: &mut Vec<Warning>,
+    ) -> Result<(), TcampError> {
+        let shadowing = claude::inspect_shadowing();
+        if args.dry_run || args.no_launch {
+            for conflict in &shadowing.conflicts {
+                warnings.push(Warning::new("shadowing_conflict", conflict.message()));
+            }
+            for problem in &shadowing.unreadable {
+                warnings.push(Warning::new("shadowing_unreadable", problem.message()));
+            }
+            warnings.extend(shadowing.warnings);
+        } else {
+            if !shadowing.conflicts.is_empty() {
+                let message = shadowing
+                    .conflicts
+                    .iter()
+                    .map(|conflict| conflict.message())
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                return Err(TcampError::config_conflict(
+                    message,
+                    "remove the setting from the Claude settings file, or use a separate Claude profile; `--force` does not bypass shadowing",
+                ));
+            }
+            if !shadowing.unreadable.is_empty() {
+                let message = shadowing
+                    .unreadable
+                    .iter()
+                    .map(|problem| problem.message())
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                return Err(TcampError::config_unreadable(
+                    message,
+                    "make the Claude settings readable or remove them and try again; tcamp cannot rule out credential shadowing",
+                ));
+            }
+            warnings.extend(shadowing.warnings);
+        }
+        Ok(())
+    }
+
+    fn precheck_write(&self, args: &HarnessArgs) -> Result<(), TcampError> {
+        let target = self.target.as_ref().expect("paths resolved");
+        let existing = config::read_target(target)?;
+        if let Some(contents) = existing.contents.as_deref() {
+            let ownership = claude::overlay_ownership(contents, target)?;
+            if ownership == claude::OverlayOwnership::Unowned && !args.force {
+                return Err(claude::unowned_conflict(target));
+            }
+        }
+        config::manifest::Manifest::load()?;
+        Ok(())
+    }
+
+    fn desired<'a>(&'a self, base_url: &'a str) -> Box<config::engine::DesiredFn<'a>> {
+        Box::new(move |_existing: &config::TargetContents| {
+            Ok(claude::desired_overlay(base_url, models::DEFAULT_MAIN_MODEL).into_bytes())
+        })
+    }
+
+    fn inspect<'a>(&'a self, force: bool) -> Box<config::engine::InspectFn<'a>> {
+        let target = self.target.clone().expect("paths resolved");
+        Box::new(
+            move |existing: &config::TargetContents,
+                  entry: Option<&config::manifest::ManifestEntry>|
+                  -> Result<config::engine::Inspection, TcampError> {
+                let ownership = existing
+                    .contents
+                    .as_deref()
+                    .map(|contents| claude::overlay_ownership(contents, &target))
+                    .transpose()?;
+
+                if ownership == Some(claude::OverlayOwnership::Unowned) && !force {
+                    return Err(claude::unowned_conflict(&target));
+                }
+
+                let drift = ownership == Some(claude::OverlayOwnership::Owned)
+                    && entry
+                        .and_then(|entry| entry.last_written_hash.as_deref())
+                        .zip(existing.contents.as_deref())
+                        .is_some_and(|(previous, contents)| {
+                            previous != config::manifest::hash_bytes(contents)
+                        });
+
+                Ok(config::engine::Inspection {
+                    drift,
+                    adopted: ownership == Some(claude::OverlayOwnership::Unowned) && force,
+                    model_ids: models::claude_model_ids(models::DEFAULT_MAIN_MODEL),
+                    provider_entry: None,
+                    defaults: std::collections::BTreeMap::new(),
+                })
+            },
+        )
+    }
+
+    fn before_launch(
+        &mut self,
+        _warnings: &mut Vec<Warning>,
+    ) -> Result<Option<PathBuf>, TcampError> {
+        // The claude launch path runs no version warning; its binary check
+        // happens inside `launch`, after the "Configured" line.
+        Ok(None)
+    }
+
+    fn launch(
+        &self,
+        _launch_binary: Option<&std::path::Path>,
+        args: &HarnessArgs,
+        connection: &ConnectionContext,
+    ) -> Result<(), TcampError> {
+        let target = self.target.as_ref().expect("paths resolved");
+        let selection = self.selection.as_ref().expect("model resolved");
+        let binary = harness::launch::require_binary(Harness::Claude)?;
+        let api_key = credentials::require_launch_key(&connection.base_url)?;
+        let argv = claude::launch_args(target, &args.harness_args, selection);
+        let environment = claude::launch_environment(&api_key, selection);
+
+        eprintln!("{}", claude::MESSAGES_UNVERIFIED_HINT);
+        eprintln!("Launching claude ...");
+        harness::launch::exec(Harness::Claude, &binary, &argv, &environment)
+    }
+}
+
+/// pi owns two targets: models.json (primary) and a settings.json that only
+/// gains tcamp defaults when they are missing, converged separately.
+#[derive(Default)]
+struct PiFlow {
+    paths: Option<pi::Paths>,
+    selection: Option<pi::ModelSelection>,
+    settings_written: bool,
+}
+
+impl ConfigureFlow for PiFlow {
+    fn harness(&self) -> Harness {
+        Harness::Pi
+    }
+
+    fn resolve_model(&mut self, explicit: Option<&str>) -> Result<(), TcampError> {
+        self.selection = Some(pi::resolve_model(explicit)?);
+        Ok(())
+    }
+
+    fn resolve_paths(&mut self) -> Result<(), TcampError> {
+        self.paths = Some(pi::paths()?);
+        Ok(())
+    }
+
+    fn primary_target(&self) -> &std::path::Path {
+        &self.paths.as_ref().expect("paths resolved").models
+    }
+
+    fn model_ids(&self) -> Vec<String> {
+        vec![
+            self.selection
+                .as_ref()
+                .expect("model resolved")
+                .model
+                .clone(),
+        ]
+    }
+
+    fn model_check_hint(&self) -> &'static str {
+        "pass a different model with `--model`, or upgrade tcamp when the curated catalog changes"
+    }
+
+    fn check_shadowing(
+        &self,
+        args: &HarnessArgs,
+        warnings: &mut Vec<Warning>,
+    ) -> Result<(), TcampError> {
+        let shadowing = pi::inspect_shadowing()?;
+        if args.dry_run || args.no_launch {
+            warnings.extend(shadowing.warnings());
+        } else if !shadowing.is_empty() {
+            return Err(shadowing.error());
+        }
+        Ok(())
+    }
+
+    fn prepare(&mut self) -> Result<(), TcampError> {
+        let settings = &self.paths.as_ref().expect("paths resolved").settings;
+        let settings_existing = config::read_target(settings)?;
+        let settings_merge = pi::merge_settings(settings_existing.contents.as_deref(), settings)?;
+        self.settings_written = settings_merge.contents.is_some();
+        Ok(())
+    }
+
+    fn precheck_write(&self, args: &HarnessArgs) -> Result<(), TcampError> {
+        let paths = self.paths.as_ref().expect("paths resolved");
+        let existing = config::read_target(&paths.models)?;
+        let manifest = config::manifest::Manifest::load()?;
+        let key = existing.resolved.path.display().to_string();
+        pi::inspect_models(
+            existing.contents.as_deref(),
+            &paths.models,
+            manifest.targets.get(&key),
+            args.force,
+        )?;
+        Ok(())
+    }
+
+    fn desired<'a>(&'a self, base_url: &'a str) -> Box<config::engine::DesiredFn<'a>> {
+        let models_target = self.primary_target().to_path_buf();
+        Box::new(move |existing: &config::TargetContents| {
+            pi::merge_models(existing.contents.as_deref(), &models_target, base_url)
+        })
+    }
+
+    fn inspect<'a>(&'a self, force: bool) -> Box<config::engine::InspectFn<'a>> {
+        let inspect_target = self.primary_target().to_path_buf();
+        Box::new(
+            move |existing: &config::TargetContents,
+                  entry: Option<&config::manifest::ManifestEntry>|
+                  -> Result<config::engine::Inspection, TcampError> {
+                pi::inspect_models(existing.contents.as_deref(), &inspect_target, entry, force)
+            },
+        )
+    }
+
+    fn after_converge(
+        &mut self,
+        outcome: &config::engine::Outcome,
+        tail: &mut ConvergeTail,
+        warnings: &mut Vec<Warning>,
+        args: &HarnessArgs,
+    ) -> Result<(), TcampError> {
+        if !self.settings_written {
+            return Ok(());
+        }
+        let paths = self.paths.as_ref().expect("paths resolved");
+        let settings_desired_target = paths.settings.clone();
         let desired = move |existing: &config::TargetContents| {
             let unchanged = existing.contents.clone().unwrap_or_default();
-            let merge = pi::merge_settings(existing.contents.as_deref(), &settings_target)?;
+            let merge = pi::merge_settings(existing.contents.as_deref(), &settings_desired_target)?;
             Ok(merge.contents.unwrap_or(unchanged))
         };
-        let settings_target = paths.settings.clone();
+        let settings_inspect_target = paths.settings.clone();
         let inspect = move |existing: &config::TargetContents,
                             _entry: Option<&config::manifest::ManifestEntry>|
               -> Result<config::engine::Inspection, TcampError> {
-            pi::inspect_settings(existing.contents.as_deref(), &settings_target)
+            pi::inspect_settings(existing.contents.as_deref(), &settings_inspect_target)
         };
         let settings_outcome = config::engine::converge(config::engine::Request {
             harness: pi::HARNESS_ID,
@@ -813,108 +1038,84 @@ fn configure_pi(args: HarnessArgs, json: bool) -> Result<(), TcampError> {
             inspect: &inspect,
         })?;
         warnings.extend(settings_outcome.warnings.clone());
-        Some(settings_outcome)
-    } else {
-        None
-    };
 
-    let settings_changed = settings_outcome
-        .as_ref()
-        .is_some_and(|outcome| outcome.action != config::engine::Action::None);
-    let any_change = outcome.action != config::engine::Action::None || settings_changed;
-    let primary_action = if outcome.action != config::engine::Action::None {
-        outcome.action
-    } else if settings_changed {
-        settings_outcome.as_ref().expect("settings changed").action
-    } else {
-        config::engine::Action::None
-    };
-
-    if args.dry_run {
-        let mut changes = vec![ChangeReport {
-            path: paths.models.display().to_string(),
-            action: outcome.action.as_str(),
-            diff: outcome.diff.unwrap_or_default(),
-        }];
-        if let Some(settings) = &settings_outcome {
-            if settings.action != config::engine::Action::None {
-                changes.push(ChangeReport {
-                    path: paths.settings.display().to_string(),
-                    action: settings.action.as_str(),
-                    diff: settings.diff.clone().unwrap_or_default(),
-                });
-            }
-        }
-        return print_dry_run(
-            connection,
-            pi::HARNESS_ID,
-            paths.models.clone(),
-            primary_action.as_str(),
-            changes,
-            warnings,
-            json,
-        );
-    }
-
-    let harnesses = harness_report(pi::HARNESS_ID, &paths.models, primary_action.as_str(), true);
-
-    if json {
-        return output::print_json(&SuccessReport {
-            ok: true,
-            base_url: Some(connection.base_url),
-            key: key_report(
-                connection.masked_key,
-                connection.source,
-                connection.verified_at,
-            ),
-            harnesses,
-            warnings: warning_reports(&warnings),
-        });
-    }
-
-    if args.no_launch {
-        print_warnings(&warnings);
-        if any_change {
-            println!("Configured pi: {}", paths.models.display());
+        let settings_changed = settings_outcome.action != config::engine::Action::None;
+        tail.changed = outcome.action != config::engine::Action::None || settings_changed;
+        tail.primary_action = if outcome.action != config::engine::Action::None {
+            outcome.action
+        } else if settings_changed {
+            settings_outcome.action
         } else {
-            println!("No changes.");
+            config::engine::Action::None
+        };
+        if settings_changed {
+            tail.changes.push(ChangeReport {
+                path: paths.settings.display().to_string(),
+                action: settings_outcome.action.as_str(),
+                diff: settings_outcome.diff.clone().unwrap_or_default(),
+            });
         }
-        return Ok(());
+        Ok(())
     }
 
-    let binary = harness::launch::require_binary(Harness::Pi)?;
-    if let Some(warning) = harness::launch::version_warning(Harness::Pi, &binary, pi::MIN_VERSION) {
-        warnings.push(warning);
+    fn launch(
+        &self,
+        launch_binary: Option<&std::path::Path>,
+        args: &HarnessArgs,
+        connection: &ConnectionContext,
+    ) -> Result<(), TcampError> {
+        let binary = launch_binary.expect("the launch binary was resolved");
+        let selection = self.selection.as_ref().expect("model resolved");
+        let api_key = credentials::require_launch_key(&connection.base_url)?;
+        let argv = pi::launch_args(selection, &args.harness_args);
+        let environment = pi::launch_environment(&api_key);
+        eprintln!("Launching pi ...");
+        harness::launch::exec(Harness::Pi, binary, &argv, &environment)
     }
-    print_warnings(&warnings);
-
-    if any_change {
-        eprintln!("Configured pi: {}", paths.models.display());
-    }
-
-    let api_key = credentials::require_launch_key(&connection.base_url)?;
-    let argv = pi::launch_args(&selection, &args.harness_args);
-    let environment = pi::launch_environment(&api_key);
-    eprintln!("Launching pi ...");
-    harness::launch::exec(Harness::Pi, &binary, &argv, &environment)
 }
 
-fn configure_kimi(args: HarnessArgs, json: bool) -> Result<(), TcampError> {
-    let mut connection = credentials::resolve_connection(args.base_url.as_deref())?;
-    let selection = kimi::resolve_model(args.model.as_deref())?;
-    if !args.no_launch && !args.dry_run {
-        connection = credentials::ensure_launch_key(connection, terminal::is_interactive())?;
-    }
-    let connection = connection.require_key()?;
-    let paths = kimi::paths()?;
-    let model_ids = vec![selection.model.clone()];
+/// kimi owns a single config.toml and has no shadowing or settings step.
+#[derive(Default)]
+struct KimiFlow {
+    paths: Option<kimi::Paths>,
+    selection: Option<kimi::ModelSelection>,
+}
 
-    let mut warnings = connection.warnings.clone();
-    if !args.dry_run && !args.no_launch {
-        let _ = harness::launch::require_binary(Harness::Kimi)?;
+impl ConfigureFlow for KimiFlow {
+    fn harness(&self) -> Harness {
+        Harness::Kimi
     }
 
-    if !args.dry_run {
+    fn resolve_model(&mut self, explicit: Option<&str>) -> Result<(), TcampError> {
+        self.selection = Some(kimi::resolve_model(explicit)?);
+        Ok(())
+    }
+
+    fn resolve_paths(&mut self) -> Result<(), TcampError> {
+        self.paths = Some(kimi::paths()?);
+        Ok(())
+    }
+
+    fn primary_target(&self) -> &std::path::Path {
+        &self.paths.as_ref().expect("paths resolved").config
+    }
+
+    fn model_ids(&self) -> Vec<String> {
+        vec![
+            self.selection
+                .as_ref()
+                .expect("model resolved")
+                .model
+                .clone(),
+        ]
+    }
+
+    fn model_check_hint(&self) -> &'static str {
+        "pass a different model with `--model`, or upgrade tcamp when the curated catalog changes"
+    }
+
+    fn precheck_write(&self, args: &HarnessArgs) -> Result<(), TcampError> {
+        let paths = self.paths.as_ref().expect("paths resolved");
         let existing = config::read_target(&paths.config)?;
         let manifest = config::manifest::Manifest::load()?;
         let key = existing.resolved.path.display().to_string();
@@ -924,132 +1125,41 @@ fn configure_kimi(args: HarnessArgs, json: bool) -> Result<(), TcampError> {
             manifest.targets.get(&key),
             args.force,
         )?;
+        Ok(())
+    }
 
+    fn desired<'a>(&'a self, base_url: &'a str) -> Box<config::engine::DesiredFn<'a>> {
+        let target = self.primary_target().to_path_buf();
+        Box::new(move |existing: &config::TargetContents| {
+            kimi::merge_config(existing.contents.as_deref(), &target, base_url)
+        })
+    }
+
+    fn inspect<'a>(&'a self, force: bool) -> Box<config::engine::InspectFn<'a>> {
+        let inspect_target = self.primary_target().to_path_buf();
+        Box::new(
+            move |existing: &config::TargetContents,
+                  entry: Option<&config::manifest::ManifestEntry>|
+                  -> Result<config::engine::Inspection, TcampError> {
+                kimi::inspect_config(existing.contents.as_deref(), &inspect_target, entry, force)
+            },
+        )
+    }
+
+    fn launch(
+        &self,
+        launch_binary: Option<&std::path::Path>,
+        args: &HarnessArgs,
+        connection: &ConnectionContext,
+    ) -> Result<(), TcampError> {
+        let binary = launch_binary.expect("the launch binary was resolved");
+        let selection = self.selection.as_ref().expect("model resolved");
         let api_key = credentials::require_launch_key(&connection.base_url)?;
-        let model_check =
-            harness::preflight::check_models(&connection.base_url, &api_key, &model_ids);
-        if !model_check.missing.is_empty() {
-            return Err(TcampError::usage(
-                format!(
-                    "the model(s) {} were not found at {}",
-                    model_check.missing.join(", "),
-                    connection.base_url
-                ),
-                "pass a different model with `--model`, or upgrade tcamp when the curated catalog changes",
-            ));
-        }
-        warnings.extend(model_check.warnings);
+        let argv = kimi::launch_args(selection, &args.harness_args);
+        let environment = kimi::launch_environment(&api_key);
+        eprintln!("Launching kimi ...");
+        harness::launch::exec(Harness::Kimi, binary, &argv, &environment)
     }
-
-    let target = paths.config.clone();
-    let base_url = connection.base_url.clone();
-    let desired = move |existing: &config::TargetContents| {
-        kimi::merge_config(existing.contents.as_deref(), &target, &base_url)
-    };
-
-    let inspect_target = paths.config.clone();
-    let force = args.force;
-    let inspect = move |existing: &config::TargetContents,
-                        entry: Option<&config::manifest::ManifestEntry>|
-          -> Result<config::engine::Inspection, TcampError> {
-        kimi::inspect_config(existing.contents.as_deref(), &inspect_target, entry, force)
-    };
-
-    let prompt = !json && !args.yes && terminal::is_tty();
-    let outcome = config::engine::converge(config::engine::Request {
-        harness: kimi::HARNESS_ID,
-        target: paths.config.clone(),
-        desired: &desired,
-        dry_run: args.dry_run,
-        prompt,
-        inspect: &inspect,
-    })?;
-    warnings.extend(outcome.warnings);
-
-    if outcome.declined {
-        if json {
-            return output::print_json(&SuccessReport {
-                ok: true,
-                base_url: Some(connection.base_url),
-                key: key_report(
-                    connection.masked_key,
-                    connection.source,
-                    connection.verified_at,
-                ),
-                harnesses: harness_report(kimi::HARNESS_ID, &paths.config, "none", true),
-                warnings: warning_reports(&warnings),
-            });
-        }
-        print_warnings(&warnings);
-        println!("No changes.");
-        return Ok(());
-    }
-
-    if args.dry_run {
-        let action = outcome.action.as_str();
-        return print_dry_run(
-            connection,
-            kimi::HARNESS_ID,
-            paths.config.clone(),
-            action,
-            vec![ChangeReport {
-                path: paths.config.display().to_string(),
-                action,
-                diff: outcome.diff.unwrap_or_default(),
-            }],
-            warnings,
-            json,
-        );
-    }
-
-    let harnesses = harness_report(
-        kimi::HARNESS_ID,
-        &paths.config,
-        outcome.action.as_str(),
-        true,
-    );
-
-    if json {
-        return output::print_json(&SuccessReport {
-            ok: true,
-            base_url: Some(connection.base_url),
-            key: key_report(
-                connection.masked_key,
-                connection.source,
-                connection.verified_at,
-            ),
-            harnesses,
-            warnings: warning_reports(&warnings),
-        });
-    }
-
-    if args.no_launch {
-        print_warnings(&warnings);
-        if outcome.action == config::engine::Action::None {
-            println!("No changes.");
-        } else {
-            println!("Configured kimi: {}", paths.config.display());
-        }
-        return Ok(());
-    }
-
-    let binary = harness::launch::require_binary(Harness::Kimi)?;
-    if let Some(warning) =
-        harness::launch::version_warning(Harness::Kimi, &binary, kimi::MIN_VERSION)
-    {
-        warnings.push(warning);
-    }
-    print_warnings(&warnings);
-
-    if outcome.action != config::engine::Action::None {
-        eprintln!("Configured kimi: {}", paths.config.display());
-    }
-
-    let api_key = credentials::require_launch_key(&connection.base_url)?;
-    let argv = kimi::launch_args(&selection, &args.harness_args);
-    let environment = kimi::launch_environment(&api_key);
-    eprintln!("Launching kimi ...");
-    harness::launch::exec(Harness::Kimi, &binary, &argv, &environment)
 }
 
 fn print_login_report(report: LoginReport, json: bool) -> Result<(), TcampError> {
