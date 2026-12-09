@@ -76,7 +76,7 @@ fn readmes_are_linked_and_share_the_docs_entry_structure() {
     assert_contains(&english, "[简体中文](./README.zh-CN.md)");
     assert_contains(&chinese, "[English](./README.md)");
     for text in [&english, &chinese] {
-        assert_contains(text, "v0.1");
+        assert_contains(text, "v0.2");
         assert_contains(text, "Claude Code");
         assert_contains(text, "Kimi Code");
         assert_contains(text, "[SPEC.md](./SPEC.md)");
@@ -130,7 +130,7 @@ fn readmes_repeat_only_the_whitelisted_install_facts() {
             "https://github.com/0xnicholas/tokencamp-tools/releases/latest/download/install.sh | sh",
         );
         assert_eq!(
-            install.matches("TCAMP_VERSION=v0.1.0").count(),
+            install.matches("TCAMP_VERSION=v0.2.0").count(),
             1,
             "the README keeps exactly one pinned install example"
         );
@@ -344,13 +344,15 @@ fn readmes_use_glossary_terms_without_banned_synonyms() {
 }
 
 #[test]
-fn changelog_is_keep_a_changelog_and_has_a_complete_v0_1_0_section() {
+fn changelog_is_keep_a_changelog_and_has_complete_release_sections() {
     let changelog = read("CHANGELOG.md");
     assert_contains(&changelog, "# Changelog");
     assert_contains(&changelog, "Keep a Changelog");
     assert_contains(&changelog, "Semantic Versioning");
     assert_contains(&changelog, "## [Unreleased]");
+    assert_contains(&changelog, "## [0.2.0]");
     assert_contains(&changelog, "## [0.1.0]");
     assert_contains(&changelog, "### Added");
+    assert_contains(&changelog, "[0.2.0]:");
     assert_contains(&changelog, "[0.1.0]:");
 }

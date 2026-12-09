@@ -1,7 +1,7 @@
 # tcamp
 
 `tcamp` is the first Tool in the tokencamp-tools Toolkit. It is a single
-binary that configures a Harness to use tokencamp and then Launches it. v0.1
+binary that configures a Harness to use tokencamp and then Launches it. v0.2
 supports Claude Code, Pi, and Kimi Code.
 
 English | [简体中文](./README.zh-CN.md)
@@ -24,13 +24,13 @@ arm64, static musl builds). Windows is not supported.
 curl -fsSL https://github.com/0xnicholas/tokencamp-tools/releases/latest/download/install.sh | sh
 ```
 
-Pin v0.1.0 with `TCAMP_VERSION`:
+Pin v0.2.0 with `TCAMP_VERSION`:
 
 ```sh
-curl -fsSL https://github.com/0xnicholas/tokencamp-tools/releases/latest/download/install.sh | TCAMP_VERSION=v0.1.0 sh
+curl -fsSL https://github.com/0xnicholas/tokencamp-tools/releases/latest/download/install.sh | TCAMP_VERSION=v0.2.0 sh
 ```
 
-v0.1 releases are not signed or notarized.
+v0.2 releases are not signed or notarized.
 There is no updater; re-run the installer to upgrade.
 
 See [Install](https://docs.tokencamp.com/tools/tcamp) for details.
