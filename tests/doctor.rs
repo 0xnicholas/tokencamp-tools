@@ -346,7 +346,10 @@ fn missing_harnesses_warn_but_do_not_fail_the_report() {
 
     assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
     let text = stdout(&output);
-    assert_eq!(text.matches("warn  binary").count(), 3, "board: {text}");
+    // claude, pi, kimi, and the experimental dsh binary check.
+    assert_eq!(text.matches("warn  binary").count(), 4, "board: {text}");
+    // The dsh Node floor check warns while dsh is unconfigured.
+    assert_eq!(text.matches("warn  node").count(), 1, "board: {text}");
     assert!(text.contains("0 fail"), "board: {text}");
 }
 
@@ -372,7 +375,8 @@ fn harness_version_floors_and_version_probe_errors_are_reported() {
     let output = run(&env, &["doctor"]);
     assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
     let text = stdout(&output);
-    assert_eq!(text.matches("warn  binary").count(), 3, "board: {text}");
+    // The three floors below their tested versions plus the uninstalled dsh.
+    assert_eq!(text.matches("warn  binary").count(), 4, "board: {text}");
     assert!(text.contains("below the tested version"), "board: {text}");
 
     let env = TestEnv::new();

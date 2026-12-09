@@ -1,4 +1,5 @@
 pub mod claude;
+pub mod dsh;
 pub mod kimi;
 pub mod launch;
 pub mod pi;
@@ -15,16 +16,18 @@ pub enum Harness {
     Claude,
     Pi,
     Kimi,
+    Dsh,
 }
 
 impl Harness {
-    pub const ALL: [Self; 3] = [Self::Claude, Self::Pi, Self::Kimi];
+    pub const ALL: [Self; 4] = [Self::Claude, Self::Pi, Self::Kimi, Self::Dsh];
 
     pub fn id(self) -> &'static str {
         match self {
             Self::Claude => "claude",
             Self::Pi => "pi",
             Self::Kimi => "kimi",
+            Self::Dsh => "dsh",
         }
     }
 
@@ -32,12 +35,19 @@ impl Harness {
         self.id()
     }
 
+    /// `dsh` is gated by a full-string verified-version whitelist instead of
+    /// a numeric floor; this value is display-only for that harness.
     pub fn min_version(self) -> &'static str {
         match self {
             Self::Claude => claude::MIN_VERSION,
             Self::Pi => pi::MIN_VERSION,
             Self::Kimi => kimi::MIN_VERSION,
+            Self::Dsh => dsh::MIN_VERSION,
         }
+    }
+
+    pub fn experimental(self) -> bool {
+        matches!(self, Self::Dsh)
     }
 
     pub fn from_id(id: &str) -> Option<Self> {
@@ -57,6 +67,7 @@ pub fn target_path(harness: Harness) -> Result<std::path::PathBuf, crate::errors
         Harness::Claude => crate::config::claude_overlay_path(),
         Harness::Pi => Ok(pi::paths()?.models),
         Harness::Kimi => Ok(kimi::paths()?.config),
+        Harness::Dsh => Ok(dsh::paths()?.patch),
     }
 }
 

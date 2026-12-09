@@ -1,0 +1,625 @@
+use std::collections::BTreeMap;
+use std::env;
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use yaml_rust2::Yaml;
+use yaml_rust2::YamlLoader;
+
+use crate::config::engine::Inspection;
+use crate::config::manifest::ManifestEntry;
+use crate::errors::TcampError;
+use crate::harness::api_base;
+use crate::harness::launch;
+use crate::models;
+use crate::warnings::Warning;
+
+pub const HARNESS_ID: &str = "dsh";
+pub const PROVIDER_ID: &str = "tokencamp";
+pub const PROFILE_NAME: &str = "tokencamp";
+/// dsh has no numeric version floor; gating compares `dsh --version` against
+/// [`VERIFIED_VERSIONS`] as whole strings. This constant is display-only.
+pub const MIN_VERSION: &str = "0.2.2-rc.1";
+pub const VERIFIED_VERSIONS: &[&str] = &["0.2.2-rc.1"];
+pub const NODE_FLOOR_LABEL: &str = "24.9.0";
+pub const NODE_HINT: &str =
+    "install Node.js 24.9 or newer (https://nodejs.org) and make sure it is first on PATH";
+pub const LLM_ENTRY_ID: &str = "llm-pi-ai";
+pub const DEFAULT_MODEL_ENTRY_ID: &str = "agent-default-model";
+pub const DEFAULT_MODEL: &str = models::DEEPSEEK_FLASH_MODEL;
+const API_KEY_ENV: &str = "TOKENCAMP_API_KEY";
+const PROFILE_BUNDLES: [&str; 2] = ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"];
+
+const MODEL_NAMES: [(&str, &str); 6] = [
+    (models::DEFAULT_MAIN_MODEL, "GLM 5.3"),
+    (models::OPUS_MODEL, "DeepSeek V4 Pro"),
+    (models::HAIKU_MODEL, "GLM 5.3 Flash"),
+    (models::KIMI_MODEL, "Kimi K2.7 Code"),
+    ("tokencamp/auto", "Tokencamp Auto"),
+    (models::DEEPSEEK_FLASH_MODEL, "DeepSeek V4.1 Flash"),
+];
+
+#[derive(Debug, Clone)]
+pub struct Paths {
+    pub home: PathBuf,
+    pub profile: PathBuf,
+    pub patch: PathBuf,
+    pub package_json: PathBuf,
+    pub credentials: PathBuf,
+}
+
+pub fn paths() -> Result<Paths, TcampError> {
+    let home = env::var_os("DSH_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|home| home.join(".dsh")))
+        .ok_or_else(|| {
+            TcampError::config_unreadable(
+                "cannot determine the dsh home directory (checked DSH_HOME and HOME)",
+                "set HOME or DSH_HOME and try again",
+            )
+        })?;
+    let profile = home.join("profiles").join(PROFILE_NAME);
+    Ok(Paths {
+        credentials: home.join(".credentials.yaml"),
+        home,
+        profile: profile.clone(),
+        patch: profile.join("cordis.patch.yml"),
+        package_json: profile.join("package.json"),
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelSelection {
+    pub model: String,
+}
+
+pub fn resolve_model(explicit: Option<&str>) -> Result<ModelSelection, TcampError> {
+    let explicit = explicit.map(str::trim).map(str::to_string);
+    let from_env = env::var("TOKENCAMP_MODEL")
+        .ok()
+        .map(|model| model.trim().to_string())
+        .filter(|model| !model.is_empty());
+
+    match explicit.or(from_env) {
+        None => Ok(ModelSelection {
+            model: DEFAULT_MODEL.to_string(),
+        }),
+        Some(input) => {
+            // dsh has no alias concept: only the 6 canonical catalog ids pass.
+            if models::catalog_model(&input).is_none() {
+                return Err(TcampError::usage(
+                    format!("{input:?} is not a model exposed by the dsh adapter"),
+                    format!("use one of: {}", exposed_ids().join(", ")),
+                ));
+            }
+            Ok(ModelSelection { model: input })
+        }
+    }
+}
+
+pub fn exposed_ids() -> Vec<&'static str> {
+    models::EXPOSED_MODELS
+        .iter()
+        .map(|model| model.id)
+        .collect()
+}
+
+pub fn verified_list() -> String {
+    VERIFIED_VERSIONS.join(", ")
+}
+
+pub fn experimental_note() -> String {
+    format!(
+        "note: dsh support is experimental and verified with dsh {} only",
+        verified_list()
+    )
+}
+
+pub fn guard_passthrough(args: &[OsString]) -> Result<(), TcampError> {
+    let reserved = args.iter().any(|argument| {
+        matches!(
+            argument.to_str(),
+            Some("--profile") | Some("--from-default-profile")
+        )
+    });
+    if reserved {
+        return Err(TcampError::usage(
+            "--profile and --from-default-profile cannot be passed through to dsh",
+            "tcamp always selects the tokencamp harness profile; pass app arguments such as --no-open after --",
+        ));
+    }
+    Ok(())
+}
+
+pub fn launch_args(passthrough: &[OsString]) -> Vec<OsString> {
+    let mut args = vec![OsString::from("--profile"), OsString::from(PROFILE_NAME)];
+    args.extend(passthrough.iter().cloned());
+    args
+}
+
+pub fn launch_environment(api_key: &str) -> Vec<(String, String)> {
+    vec![(API_KEY_ENV.to_string(), api_key.to_string())]
+}
+
+pub fn require_binary(paths: &Paths) -> Result<PathBuf, TcampError> {
+    launch::binary_on_path(HARNESS_ID).ok_or_else(|| {
+        let mut hint = format!(
+            "install dsh (npm install -g @deepseek-ai/dsh@{}; requires Node.js {NODE_FLOOR_LABEL} or newer; see https://github.com/deepseek-ai/deepseek-harness)",
+            latest_verified()
+        );
+        if paths.profile.is_dir() {
+            hint.push_str(", or re-run with --no-launch to update cordis.patch.yml only");
+        }
+        TcampError::harness_not_found("dsh is not installed or not on PATH", hint)
+    })
+}
+
+fn latest_verified() -> &'static str {
+    VERIFIED_VERSIONS.last().copied().unwrap_or(MIN_VERSION)
+}
+
+/// The first `node` on PATH must exist and be at or above the floor; dsh
+/// itself does not check Node and silently no-ops below it.
+pub fn check_node() -> Result<(), TcampError> {
+    let Some(binary) = launch::binary_on_path("node") else {
+        return Err(TcampError::harness_not_found(
+            "node is required to run dsh but was not found on PATH",
+            NODE_HINT,
+        ));
+    };
+
+    let output = Command::new(&binary).arg("--version").output().map_err(|_| {
+        TcampError::harness_not_found(
+            format!("node {NODE_FLOOR_LABEL} or newer is required to run dsh (found an unreadable `node --version`)"),
+            NODE_HINT,
+        )
+    })?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let floor = launch::parse_version(NODE_FLOOR_LABEL).expect("the Node floor is valid semver");
+    let found = if output.status.success() {
+        launch::parse_version(&text)
+    } else {
+        None
+    };
+    match found {
+        Some(version) if version >= floor => Ok(()),
+        Some(version) => Err(TcampError::harness_not_found(
+            format!(
+                "node {NODE_FLOOR_LABEL} or newer is required to run dsh (found {})",
+                launch::render_version(version)
+            ),
+            NODE_HINT,
+        )),
+        None => Err(TcampError::harness_not_found(
+            format!(
+                "node {NODE_FLOOR_LABEL} or newer is required to run dsh (found {})",
+                text.trim()
+            ),
+            NODE_HINT,
+        )),
+    }
+}
+
+/// Whole-string whitelist warning; a failed or unparseable `--version`
+/// continues silently.
+pub fn version_warning(binary: &Path) -> Option<Warning> {
+    let output = Command::new(binary).arg("--version").output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    launch::parse_version(&text)?;
+    let version = text.trim();
+    if VERIFIED_VERSIONS.contains(&version) {
+        return None;
+    }
+    Some(Warning::new(
+        "harness_version",
+        format!(
+            "dsh {version} is not a verified version ({}); the launch will continue",
+            verified_list()
+        ),
+    ))
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Ownership {
+    pub adopted: bool,
+}
+
+/// Ownership preflight for an existing harness profile: the patch must parse,
+/// unowned profiles conflict unless `--force` adopts them, and adoption
+/// requires the web harness profile bundles.
+pub fn check_ownership(
+    paths: &Paths,
+    patch_contents: Option<&[u8]>,
+    entry: Option<&ManifestEntry>,
+    force: bool,
+) -> Result<Ownership, TcampError> {
+    if !paths.profile.is_dir() {
+        return Ok(Ownership { adopted: false });
+    }
+    if let Some(contents) = patch_contents {
+        if !contents.iter().all(u8::is_ascii_whitespace) {
+            let text = std::str::from_utf8(contents).map_err(|error| {
+                crate::config::fs::unreadable(
+                    &paths.patch,
+                    format!("the file is not valid UTF-8 ({error})"),
+                )
+            })?;
+            load_patch(text, &paths.patch)?;
+        }
+    }
+
+    let owned = entry
+        .and_then(|entry| entry.provider_entry.as_deref())
+        .is_some_and(|provider| provider == PROVIDER_ID);
+    if owned {
+        return Ok(Ownership { adopted: false });
+    }
+    if !force {
+        return Err(unowned_conflict(&paths.profile));
+    }
+    check_web_profile(paths)?;
+    Ok(Ownership { adopted: true })
+}
+
+pub fn unowned_conflict(profile: &Path) -> TcampError {
+    TcampError::config_conflict(
+        format!(
+            "the dsh harness profile {} exists but is not managed by tcamp",
+            profile.display()
+        ),
+        "re-run with --force to back up cordis.patch.yml and add the tokencamp entries; tcamp never edits an unowned harness profile without confirmation",
+    )
+}
+
+fn check_web_profile(paths: &Paths) -> Result<(), TcampError> {
+    let bundles = read_bundles(&paths.package_json);
+    let satisfied = bundles.as_ref().is_some_and(|list| {
+        PROFILE_BUNDLES
+            .iter()
+            .all(|bundle| list.iter().any(|item| item.as_str() == *bundle))
+    });
+    if satisfied {
+        return Ok(());
+    }
+    Err(TcampError::config_conflict(
+        format!(
+            "the dsh harness profile {} is not a web harness profile (bundles: {}); tcamp dsh supports the web harness profile only",
+            paths.profile.display(),
+            bundles.unwrap_or_default().join(", ")
+        ),
+        "remove or rename the harness profile and re-run, or manage it manually",
+    ))
+}
+
+fn read_bundles(path: &Path) -> Option<Vec<String>> {
+    let contents = fs::read_to_string(path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&contents).ok()?;
+    let bundles = value
+        .get("dsh")?
+        .get("profile")?
+        .get("bundles")?
+        .as_array()?;
+    Some(
+        bundles
+            .iter()
+            .filter_map(|bundle| bundle.as_str().map(str::to_string))
+            .collect(),
+    )
+}
+
+fn patch_error(path: &Path) -> TcampError {
+    TcampError::config_unreadable(
+        format!(
+            "cordis.patch.yml at {} is not valid YAML or not a patch list",
+            path.display()
+        ),
+        "fix or remove the file, then re-run",
+    )
+}
+
+/// Parse a patch document and require a single top-level sequence.
+fn load_patch(text: &str, path: &Path) -> Result<Vec<Yaml>, TcampError> {
+    let documents = YamlLoader::load_from_str(text).map_err(|_| patch_error(path))?;
+    if documents.len() != 1 {
+        return Err(patch_error(path));
+    }
+    match &documents[0] {
+        Yaml::Array(entries) => Ok(entries.clone()),
+        _ => Err(patch_error(path)),
+    }
+}
+
+pub fn inspect_models(
+    existing: Option<&[u8]>,
+    paths: &Paths,
+    entry: Option<&ManifestEntry>,
+    force: bool,
+    model: &str,
+) -> Result<Inspection, TcampError> {
+    let ownership = check_ownership(paths, existing, entry, force)?;
+    Ok(Inspection {
+        drift: false,
+        adopted: ownership.adopted,
+        model_ids: vec![model.to_string()],
+        provider_entry: Some(PROVIDER_ID.to_string()),
+        defaults: BTreeMap::new(),
+    })
+}
+
+pub fn inspect_status(
+    existing: Option<&[u8]>,
+    path: &Path,
+    entry: Option<&ManifestEntry>,
+) -> Result<crate::harness::StatusSnapshot, TcampError> {
+    let Some(contents) = existing else {
+        return Ok(crate::harness::StatusSnapshot::default());
+    };
+    if contents.iter().all(u8::is_ascii_whitespace) {
+        return Ok(crate::harness::StatusSnapshot::default());
+    }
+    let text = std::str::from_utf8(contents).map_err(|error| {
+        crate::config::fs::unreadable(path, format!("the file is not valid UTF-8 ({error})"))
+    })?;
+    load_patch(text, path)?;
+
+    let owned = entry
+        .and_then(|entry| entry.provider_entry.as_deref())
+        .is_some_and(|provider| provider == PROVIDER_ID);
+    Ok(crate::harness::StatusSnapshot {
+        configured: owned,
+        conflict: !owned,
+    })
+}
+
+/// Interim uninstall plan: the full dsh removal contract ships with the
+/// follow-up ticket; `--harness dsh` is accepted and the harness profile is
+/// kept untouched.
+pub fn plan_removal(
+    existing: &crate::config::TargetContents,
+    entry: Option<&ManifestEntry>,
+) -> crate::uninstall::Removal {
+    use crate::uninstall::{Action, Removal};
+
+    if entry.is_none() && existing.contents.is_none() {
+        return Removal::nothing("the tokencamp entries", "cordis.patch.yml does not exist");
+    }
+    Removal {
+        action: Action::Keep,
+        detail: "the tokencamp entries".to_string(),
+        reason: Some(
+            "dsh uninstall is delivered by a later release; the tokencamp entries stay in place"
+                .to_string(),
+        ),
+        warning_code: None,
+        contents: None,
+        remove_entry: false,
+    }
+}
+
+fn model_name(id: &str) -> String {
+    MODEL_NAMES
+        .iter()
+        .find(|(model_id, _)| *model_id == id)
+        .map(|(_, name)| (*name).to_string())
+        .unwrap_or_else(|| id.to_string())
+}
+
+fn is_vision_model(id: &str) -> bool {
+    id == models::HAIKU_MODEL || id == models::DEEPSEEK_FLASH_MODEL
+}
+
+fn is_deepseek_model(id: &str) -> bool {
+    id == models::OPUS_MODEL || id == models::DEEPSEEK_FLASH_MODEL
+}
+
+/// Converge the two managed entries into an existing patch by replacing the
+/// bytes from each `- id: <entry>` to the next top-level item, keeping every
+/// other byte (user entries, comments, layout) in place.
+pub fn merge_patch(
+    existing: Option<&[u8]>,
+    path: &Path,
+    base_url: &str,
+    model: &str,
+) -> Result<Vec<u8>, TcampError> {
+    let Some(contents) = existing else {
+        return Ok(new_patch(base_url, model).into_bytes());
+    };
+    if contents.iter().all(u8::is_ascii_whitespace) {
+        return Ok(new_patch(base_url, model).into_bytes());
+    }
+    let text = std::str::from_utf8(contents).map_err(|error| {
+        crate::config::fs::unreadable(path, format!("the file is not valid UTF-8 ({error})"))
+    })?;
+    let parsed = load_patch(text, path)?;
+    // An empty patch list (`[]`, dsh's template output) has nothing to
+    // preserve: the entries become the whole document.
+    if parsed.is_empty() {
+        return Ok(new_patch(base_url, model).into_bytes());
+    }
+
+    let ends_with_newline = text.ends_with('\n');
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    if ends_with_newline && lines.last().is_some_and(|line| line.is_empty()) {
+        lines.pop();
+    }
+
+    let items = locate_entries(&lines);
+    let ranges: Vec<(usize, usize)> = items
+        .iter()
+        .map(|(start, _)| (*start, entry_range_end(&items, &lines, *start)))
+        .collect();
+
+    let mut output: Vec<String> = lines.iter().map(|line| (*line).to_string()).collect();
+    let mut missing = vec![LLM_ENTRY_ID, DEFAULT_MODEL_ENTRY_ID];
+    // Replace located entries from the bottom up so earlier ranges stay valid.
+    for (index, (_, entry_id)) in items.iter().enumerate().rev() {
+        let Some(id) = entry_id else { continue };
+        let desired = match *id {
+            LLM_ENTRY_ID => llm_entry_lines(base_url),
+            DEFAULT_MODEL_ENTRY_ID => default_model_entry_lines(model),
+            _ => continue,
+        };
+        missing.retain(|candidate| *candidate != *id);
+        let (range_start, range_end) = ranges[index];
+        output.splice(range_start..range_end, desired);
+    }
+    for id in &missing {
+        match *id {
+            LLM_ENTRY_ID => output.extend(llm_entry_lines(base_url)),
+            _ => output.extend(default_model_entry_lines(model)),
+        }
+    }
+
+    let mut text = output.join("\n");
+    if ends_with_newline || !missing.is_empty() {
+        text.push('\n');
+    }
+    finish_patch(&text, path)
+}
+
+/// The produced document must itself be a valid patch list; failure here
+/// means a tcamp bug, so refuse loudly instead of writing a broken patch.
+fn finish_patch(text: &str, path: &Path) -> Result<Vec<u8>, TcampError> {
+    if load_patch(text, path).is_err() {
+        return Err(TcampError::io(
+            format!(
+                "tcamp produced an invalid cordis.patch.yml for {}; this is a tcamp bug, please report it",
+                path.display()
+            ),
+            "the file was not modified; the current entries are still in place",
+        ));
+    }
+    Ok(text.as_bytes().to_vec())
+}
+
+/// Top-level list items: a line starting with `-` at column 0. Returns each
+/// item's line index and, when `- id: <x>` is the item's first key, its id.
+fn locate_entries<'a>(lines: &[&'a str]) -> Vec<(usize, Option<&'a str>)> {
+    let mut items = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        if is_top_level_item(line) {
+            items.push((index, first_key_id(line)));
+        }
+    }
+    items
+}
+
+fn is_top_level_item(line: &str) -> bool {
+    match line.strip_prefix('-') {
+        Some(rest) => rest.is_empty() || rest.starts_with([' ', '\t']),
+        None => false,
+    }
+}
+
+/// `- id: <x>` with `id` as the item's first key; quotes on the value are
+/// tolerated. Anything else is an unexpected layout left to the follow-up
+/// ticket's reformat path.
+fn first_key_id(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix('-')?.trim_start();
+    let value = rest.strip_prefix("id:")?;
+    let value = value.trim();
+    let unquoted = value
+        .strip_prefix('"')
+        .and_then(|value| value.strip_suffix('"'))
+        .or_else(|| {
+            value
+                .strip_prefix('\'')
+                .and_then(|value| value.strip_suffix('\''))
+        });
+    Some(unquoted.unwrap_or(value))
+}
+
+fn is_gap_line(line: &str) -> bool {
+    line.trim().is_empty() || line.starts_with('#')
+}
+
+/// End of an entry's byte range: everything up to the gap of blank and
+/// top-level comment lines that attaches to the next entry (or to EOF for
+/// the last entry). Comments between entries belong to the following entry
+/// and survive rewrites.
+fn entry_range_end(items: &[(usize, Option<&str>)], lines: &[&str], start: usize) -> usize {
+    let limit = items
+        .iter()
+        .map(|(index, _)| *index)
+        .find(|index| *index > start)
+        .unwrap_or(lines.len());
+    let mut end = limit;
+    while end > start + 1 && is_gap_line(lines[end - 1]) {
+        end -= 1;
+    }
+    end
+}
+
+fn llm_entry_lines(base_url: &str) -> Vec<String> {
+    let mut lines = vec![
+        format!("- id: {LLM_ENTRY_ID}"),
+        "  config:".to_string(),
+        "    providers:".to_string(),
+        "      tokencamp:".to_string(),
+        "        displayName: Tokencamp".to_string(),
+        "        api: openai-completions".to_string(),
+        format!("        baseURL: {}", api_base(base_url)),
+        format!("        apiKeyEnv: {API_KEY_ENV}"),
+        "        reasoning: off".to_string(),
+        "        compat:".to_string(),
+        "          supportsStore: false".to_string(),
+        "          supportsDeveloperRole: false".to_string(),
+        "          maxTokensField: max_tokens".to_string(),
+        "        models:".to_string(),
+    ];
+    for id in exposed_ids() {
+        lines.extend(model_entry_lines(id));
+    }
+    lines
+}
+
+fn model_entry_lines(id: &str) -> Vec<String> {
+    let catalog = models::catalog_model(id).expect("every exposed model is in the catalog");
+    let mut lines = vec![
+        format!("          - id: {id}"),
+        format!("            name: {}", model_name(id)),
+        format!("            contextWindow: {}", catalog.context_window),
+        format!("            maxTokens: {}", catalog.max_output),
+        format!(
+            "            input: [{}]",
+            if is_vision_model(id) {
+                "text, image"
+            } else {
+                "text"
+            }
+        ),
+    ];
+    if is_deepseek_model(id) {
+        lines.push("            reasoningEfforts:".to_string());
+        lines.push("              off:".to_string());
+        lines.push("              high: high".to_string());
+        lines.push("              max: max".to_string());
+        lines.push("            compat:".to_string());
+        lines.push("              thinkingFormat: deepseek".to_string());
+        lines.push("              requiresReasoningContentOnAssistantMessages: true".to_string());
+    }
+    lines
+}
+
+fn default_model_entry_lines(model: &str) -> Vec<String> {
+    vec![
+        format!("- id: {DEFAULT_MODEL_ENTRY_ID}"),
+        "  config:".to_string(),
+        "    provider: tokencamp".to_string(),
+        format!("    model: {model}"),
+    ]
+}
+
+fn new_patch(base_url: &str, model: &str) -> String {
+    let mut lines = llm_entry_lines(base_url);
+    lines.extend(default_model_entry_lines(model));
+    let mut text = lines.join("\n");
+    text.push('\n');
+    text
+}

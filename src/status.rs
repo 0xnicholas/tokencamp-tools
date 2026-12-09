@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use crate::config::{self, manifest::Manifest};
 use crate::credentials::ConnectionContext;
 use crate::errors::TcampError;
-use crate::harness::{self, Harness, StatusSnapshot, claude, kimi, pi};
+use crate::harness::{self, Harness, StatusSnapshot, claude, dsh, kimi, pi};
 use crate::warnings::Warning;
 
 pub struct HarnessStatus {
@@ -12,6 +12,7 @@ pub struct HarnessStatus {
     pub configured: bool,
     pub target: PathBuf,
     pub conflict: bool,
+    pub experimental: bool,
 }
 
 pub struct Snapshot {
@@ -44,6 +45,7 @@ pub fn snapshot() -> Result<Snapshot, TcampError> {
                 configured: status.configured,
                 target,
                 conflict: status.conflict,
+                experimental: harness.experimental(),
             },
         );
     }
@@ -81,6 +83,7 @@ fn inspect(
         Harness::Claude => claude::inspect_status(existing.contents.as_deref(), target),
         Harness::Pi => pi::inspect_status(existing.contents.as_deref(), target, entry),
         Harness::Kimi => kimi::inspect_status(existing.contents.as_deref(), target, entry),
+        Harness::Dsh => dsh::inspect_status(existing.contents.as_deref(), target, entry),
     };
 
     match result {

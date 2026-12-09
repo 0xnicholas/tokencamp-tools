@@ -15,7 +15,7 @@ use crate::config::{
 };
 use crate::credentials::{self, BaseUrl, CredentialStore, DEFAULT_BASE_URL, HttpPolicy};
 use crate::errors::TcampError;
-use crate::harness::{self, Harness, claude, kimi, pi};
+use crate::harness::{self, Harness, claude, dsh, kimi, pi};
 use crate::models;
 use crate::output;
 
@@ -696,6 +696,12 @@ fn inspect_harness(
     manifest: &Result<Manifest, TcampError>,
     context: NetworkContext<'_>,
 ) -> (HarnessView, Vec<Check>) {
+    // The full dsh check set (config, ownership, shadowing, models, backups)
+    // ships with the follow-up ticket; this ticket adds the binary whitelist
+    // and Node floor checks only.
+    if harness == Harness::Dsh {
+        return inspect_dsh(manifest);
+    }
     let probe = probe_target(harness, manifest);
     let (binary_check, installed) = inspect_binary(harness);
     let (config_check, configured) = inspect_config(harness, &probe);
@@ -733,6 +739,169 @@ fn inspect_harness(
         },
         checks,
     )
+}
+
+fn inspect_dsh(manifest: &Result<Manifest, TcampError>) -> (HarnessView, Vec<Check>) {
+    let probe = probe_target(Harness::Dsh, manifest);
+    let configured = probe.entry.is_some();
+    let (binary_check, installed) = inspect_dsh_binary();
+    let node_check = inspect_dsh_node(configured);
+    let target = (configured || probe.entry.is_some())
+        .then(|| {
+            probe
+                .resolved
+                .as_ref()
+                .or(probe.target.as_ref())
+                .map(|path| path.display().to_string())
+        })
+        .flatten();
+    (
+        HarnessView {
+            installed,
+            configured,
+            target,
+        },
+        vec![binary_check, node_check],
+    )
+}
+
+fn inspect_dsh_binary() -> (Check, Option<String>) {
+    let id = "harness.dsh.binary";
+    let Some(binary) = harness::launch::binary_on_path(dsh::HARNESS_ID) else {
+        return (
+            Check::new(id, "harness", Some(dsh::HARNESS_ID), Status::Warn, "dsh is not installed")
+                .with_hint(format!(
+                    "install dsh and re-run `tcamp doctor`; tcamp can still write configuration with `tcamp {} --no-launch`",
+                    dsh::HARNESS_ID
+                ))
+                .with_code("harness_not_found"),
+            None,
+        );
+    };
+
+    let output = match Command::new(&binary).arg("--version").output() {
+        Ok(output) if output.status.success() => output,
+        Ok(_) | Err(_) => {
+            return (
+                Check::new(
+                    id,
+                    "harness",
+                    Some(dsh::HARNESS_ID),
+                    Status::Fail,
+                    "dsh --version failed or could not be parsed",
+                )
+                .with_hint("reinstall the harness and re-run `tcamp doctor`")
+                .with_code("harness_version_failed"),
+                None,
+            );
+        }
+    };
+
+    let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if version.is_empty() {
+        return (
+            Check::new(
+                id,
+                "harness",
+                Some(dsh::HARNESS_ID),
+                Status::Fail,
+                "dsh --version failed or could not be parsed",
+            )
+            .with_hint("reinstall the harness and re-run `tcamp doctor`")
+            .with_code("harness_version_failed"),
+            None,
+        );
+    }
+
+    let check = if dsh::VERIFIED_VERSIONS.contains(&version.as_str()) {
+        Check::new(
+            id,
+            "harness",
+            Some(dsh::HARNESS_ID),
+            Status::Pass,
+            version.clone(),
+        )
+    } else {
+        Check::new(
+            id,
+            "harness",
+            Some(dsh::HARNESS_ID),
+            Status::Warn,
+            format!(
+                "dsh {version} is not a verified version ({})",
+                dsh::verified_list()
+            ),
+        )
+        .with_hint("use a verified dsh version; the launch still continues")
+        .with_code("harness_version")
+    };
+    (check, Some(version))
+}
+
+fn inspect_dsh_node(configured: bool) -> Check {
+    let id = "harness.dsh.node";
+    let severity = if configured {
+        Status::Fail
+    } else {
+        Status::Warn
+    };
+    let Some(binary) = harness::launch::binary_on_path("node") else {
+        return Check::new(
+            id,
+            "harness",
+            Some(dsh::HARNESS_ID),
+            severity,
+            "node is not on PATH",
+        )
+        .with_hint(dsh::NODE_HINT)
+        .with_code("node_not_found");
+    };
+
+    let output = Command::new(&binary).arg("--version").output();
+    let floor =
+        harness::launch::parse_version(dsh::NODE_FLOOR_LABEL).expect("the Node floor is valid");
+    let raw = output
+        .as_ref()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .unwrap_or_default();
+    let found = if raw.is_empty() {
+        None
+    } else {
+        harness::launch::parse_version(&raw)
+    };
+    match found {
+        Some(version) if version >= floor => Check::new(
+            id,
+            "harness",
+            Some(dsh::HARNESS_ID),
+            Status::Pass,
+            harness::launch::render_version(version),
+        ),
+        Some(version) => Check::new(
+            id,
+            "harness",
+            Some(dsh::HARNESS_ID),
+            severity,
+            format!(
+                "node {} is below the required {}",
+                harness::launch::render_version(version),
+                dsh::NODE_FLOOR_LABEL
+            ),
+        )
+        .with_hint(dsh::NODE_HINT)
+        .with_code("node_version"),
+        None => Check::new(
+            id,
+            "harness",
+            Some(dsh::HARNESS_ID),
+            severity,
+            format!("node {raw} is below the required {}", dsh::NODE_FLOOR_LABEL),
+        )
+        .with_hint(dsh::NODE_HINT)
+        .with_code("node_version"),
+    }
 }
 
 fn probe_target(harness: Harness, manifest: &Result<Manifest, TcampError>) -> TargetProbe {
@@ -945,6 +1114,18 @@ fn config_state(harness: Harness, probe: &TargetProbe) -> Result<ConfigState, Tc
         }
         Harness::Kimi => {
             let snapshot = kimi::inspect_status(Some(contents), path, probe.entry.as_ref())?;
+            if snapshot.configured {
+                ConfigState::Configured
+            } else if snapshot.conflict {
+                ConfigState::Conflict
+            } else if probe.entry.is_some() {
+                ConfigState::DriftOnly
+            } else {
+                ConfigState::Unconfigured
+            }
+        }
+        Harness::Dsh => {
+            let snapshot = dsh::inspect_status(Some(contents), path, probe.entry.as_ref())?;
             if snapshot.configured {
                 ConfigState::Configured
             } else if snapshot.conflict {
@@ -1310,6 +1491,10 @@ fn conflict_message(harness: Harness, probe: &TargetProbe) -> String {
             "the Kimi Code `tokencamp` entries in {} are not recorded as managed by tcamp",
             target_label(probe)
         ),
+        Harness::Dsh => format!(
+            "the dsh harness profile {} exists but is not managed by tcamp",
+            target_label(probe)
+        ),
     }
 }
 
@@ -1407,6 +1592,13 @@ fn inspect_shadowing(harness: Harness, probe: &TargetProbe) -> Check {
             ),
         },
         Harness::Kimi => inspect_kimi_shadowing(harness, probe, id),
+        Harness::Dsh => Check::new(
+            id,
+            "harness",
+            Some(harness.id()),
+            Status::Skip,
+            "the dsh shadowing check arrives with the full dsh doctor checks",
+        ),
     }
 }
 
@@ -1654,6 +1846,16 @@ fn static_mapping(harness: Harness) -> Result<Vec<String>, Vec<String>> {
                 expected,
             )
         }
+        Harness::Dsh => {
+            let exposed = dsh::exposed_ids();
+            let expected = exposed.len();
+            // dsh has no alias concept.
+            (
+                exposed.into_iter().map(str::to_string).collect(),
+                None,
+                expected,
+            )
+        }
     };
     let mut ids = ids;
     apply_test_mapping_break(harness, &mut ids);
@@ -1865,7 +2067,11 @@ fn write_board<W: Write>(
     }
     writeln!(writer, "Harnesses")?;
     for harness in selected {
-        writeln!(writer, "  {}", harness.id())?;
+        if harness.experimental() {
+            writeln!(writer, "  {} (experimental)", harness.id())?;
+        } else {
+            writeln!(writer, "  {}", harness.id())?;
+        }
         let prefix = format!("harness.{}.", harness.id());
         for check in report
             .checks

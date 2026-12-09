@@ -12,7 +12,7 @@ use serde::Serialize;
 use crate::config;
 use crate::credentials::{self, ConnectionContext, KeySource, LoginReport, LogoutReport, Warning};
 use crate::errors::TcampError;
-use crate::harness::{self, Harness, claude, kimi, pi};
+use crate::harness::{self, Harness, claude, dsh, kimi, pi};
 use crate::models;
 use crate::output;
 use crate::status;
@@ -23,7 +23,7 @@ const QUICKSTART: &str = "Quickstart:
   tcamp login
   tcamp <harness>
 
-Harnesses: claude, pi, kimi";
+Harnesses: claude, pi, kimi, dsh (experimental)";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -59,6 +59,9 @@ pub enum Command {
 
     /// Configure and launch Kimi Code
     Kimi(HarnessArgs),
+
+    /// Configure and launch dsh (experimental)
+    Dsh(HarnessArgs),
 
     /// Store and verify an existing tokencamp API key
     Login(LoginArgs),
@@ -213,7 +216,9 @@ fn dispatch(cli: Cli) -> Result<u8, TcampError> {
         return Ok(0);
     };
 
-    if let Command::Claude(args) | Command::Pi(args) | Command::Kimi(args) = &command {
+    if let Command::Claude(args) | Command::Pi(args) | Command::Kimi(args) | Command::Dsh(args) =
+        &command
+    {
         let name = command_name(&command);
         if cli.json && !args.no_launch && !args.dry_run {
             return Err(TcampError::usage(
@@ -255,6 +260,11 @@ fn dispatch(cli: Cli) -> Result<u8, TcampError> {
             configure(Harness::Kimi, args, cli.json)?;
             Ok(0)
         }
+        Command::Dsh(args) => {
+            dsh::guard_passthrough(&args.harness_args)?;
+            configure(Harness::Dsh, args, cli.json)?;
+            Ok(0)
+        }
         Command::Doctor(args) => crate::doctor::run(
             args,
             cli.json,
@@ -273,6 +283,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::Claude(_) => Harness::Claude.id(),
         Command::Pi(_) => Harness::Pi.id(),
         Command::Kimi(_) => Harness::Kimi.id(),
+        Command::Dsh(_) => Harness::Dsh.id(),
         Command::Login(_) => "login",
         Command::Logout(_) => "logout",
         Command::Status => "status",
@@ -291,7 +302,16 @@ fn print_bare_help() {
     if detected.is_empty() {
         let _ = writeln!(stdout, "Detected harnesses: none");
     } else {
-        let names: Vec<&str> = detected.iter().map(|harness| harness.id()).collect();
+        let names: Vec<String> = detected
+            .iter()
+            .map(|harness| {
+                if harness.experimental() {
+                    format!("{} (experimental)", harness.id())
+                } else {
+                    harness.id().to_string()
+                }
+            })
+            .collect();
         let _ = writeln!(stdout, "Detected harnesses: {}", names.join(", "));
     }
 }
@@ -334,7 +354,7 @@ fn parse_hint(args: &[OsString], error: &clap::Error) -> String {
         ErrorKind::InvalidSubcommand => {
             let subcommand = first_subcommand(args).unwrap_or_default();
             if subcommand == "codex" {
-                "Codex is not supported in v1; see README.md for the supported harnesses: claude, pi, and kimi"
+                "Codex is not supported in v1; see README.md for the supported harnesses: claude, pi, kimi, and dsh (experimental)"
                     .to_string()
             } else {
                 "run `tcamp help` to see available commands".to_string()
@@ -503,6 +523,7 @@ fn configure(harness: Harness, args: HarnessArgs, json: bool) -> Result<(), Tcam
         Harness::Claude => run_configure(ClaudeFlow::default(), args, json),
         Harness::Pi => run_configure(PiFlow::default(), args, json),
         Harness::Kimi => run_configure(KimiFlow::default(), args, json),
+        Harness::Dsh => run_configure(DshFlow::default(), args, json),
     }
 }
 
@@ -527,7 +548,7 @@ fn run_configure<F: ConfigureFlow>(
 
     let mut warnings = connection.warnings.clone();
     if !args.dry_run && !args.no_launch {
-        let _ = harness::launch::require_binary(harness)?;
+        flow.launch_gates(&mut warnings)?;
     }
 
     flow.check_shadowing(&args, &mut warnings)?;
@@ -692,6 +713,14 @@ trait ConfigureFlow {
         _args: &HarnessArgs,
         _warnings: &mut Vec<Warning>,
     ) -> Result<(), TcampError> {
+        Ok(())
+    }
+
+    /// Launch-only gates that must run before any subprocess or write:
+    /// binary presence by default; dsh adds its Node floor and verified-
+    /// version whitelist here.
+    fn launch_gates(&self, _warnings: &mut Vec<Warning>) -> Result<(), TcampError> {
+        harness::launch::require_binary(self.harness())?;
         Ok(())
     }
 
@@ -1162,6 +1191,138 @@ impl ConfigureFlow for KimiFlow {
     }
 }
 
+/// dsh owns a single cordis.patch.yml inside the harness profile dsh itself
+/// generated; tcamp converges two managed entries into it and is experimental.
+#[derive(Default)]
+struct DshFlow {
+    paths: Option<dsh::Paths>,
+    selection: Option<dsh::ModelSelection>,
+}
+
+impl ConfigureFlow for DshFlow {
+    fn harness(&self) -> Harness {
+        Harness::Dsh
+    }
+
+    fn resolve_model(&mut self, explicit: Option<&str>) -> Result<(), TcampError> {
+        self.selection = Some(dsh::resolve_model(explicit)?);
+        Ok(())
+    }
+
+    fn resolve_paths(&mut self) -> Result<(), TcampError> {
+        self.paths = Some(dsh::paths()?);
+        Ok(())
+    }
+
+    fn primary_target(&self) -> &std::path::Path {
+        &self.paths.as_ref().expect("paths resolved").patch
+    }
+
+    fn model_ids(&self) -> Vec<String> {
+        vec![
+            self.selection
+                .as_ref()
+                .expect("model resolved")
+                .model
+                .clone(),
+        ]
+    }
+
+    fn model_check_hint(&self) -> &'static str {
+        "pass a different model with `--model`, or upgrade tcamp when the curated catalog changes"
+    }
+
+    fn launch_gates(&self, warnings: &mut Vec<Warning>) -> Result<(), TcampError> {
+        let paths = self.paths.as_ref().expect("paths resolved");
+        let binary = dsh::require_binary(paths)?;
+        dsh::check_node()?;
+        if let Some(warning) = dsh::version_warning(&binary) {
+            warnings.push(warning);
+        }
+        Ok(())
+    }
+
+    fn precheck_write(&self, args: &HarnessArgs) -> Result<(), TcampError> {
+        let paths = self.paths.as_ref().expect("paths resolved");
+        let existing = config::read_target(&paths.patch)?;
+        let manifest = config::manifest::Manifest::load()?;
+        let key = existing.resolved.path.display().to_string();
+        let model = &self.selection.as_ref().expect("model resolved").model;
+        dsh::inspect_models(
+            existing.contents.as_deref(),
+            paths,
+            manifest.targets.get(&key),
+            args.force,
+            model,
+        )?;
+        Ok(())
+    }
+
+    fn desired<'a>(&'a self, base_url: &'a str) -> Box<config::engine::DesiredFn<'a>> {
+        let patch_target = self.primary_target().to_path_buf();
+        let model = self
+            .selection
+            .as_ref()
+            .expect("model resolved")
+            .model
+            .clone();
+        Box::new(move |existing: &config::TargetContents| {
+            dsh::merge_patch(
+                existing.contents.as_deref(),
+                &patch_target,
+                base_url,
+                &model,
+            )
+        })
+    }
+
+    fn inspect<'a>(&'a self, force: bool) -> Box<config::engine::InspectFn<'a>> {
+        let paths = self.paths.as_ref().expect("paths resolved").clone();
+        let model = self
+            .selection
+            .as_ref()
+            .expect("model resolved")
+            .model
+            .clone();
+        Box::new(
+            move |existing: &config::TargetContents,
+                  entry: Option<&config::manifest::ManifestEntry>|
+                  -> Result<config::engine::Inspection, TcampError> {
+                dsh::inspect_models(existing.contents.as_deref(), &paths, entry, force, &model)
+            },
+        )
+    }
+
+    fn before_launch(
+        &mut self,
+        _warnings: &mut Vec<Warning>,
+    ) -> Result<Option<PathBuf>, TcampError> {
+        // The launch gates already ran dsh/Node/version checks; the binary is
+        // resolved again inside `launch`.
+        Ok(None)
+    }
+
+    fn launch(
+        &self,
+        _launch_binary: Option<&std::path::Path>,
+        args: &HarnessArgs,
+        connection: &ConnectionContext,
+    ) -> Result<(), TcampError> {
+        let binary = harness::launch::binary_on_path(dsh::HARNESS_ID).ok_or_else(|| {
+            TcampError::harness_not_found(
+                "dsh is not installed or not on PATH",
+                "re-run `tcamp dsh` after installing dsh",
+            )
+        })?;
+        let api_key = credentials::require_launch_key(&connection.base_url)?;
+        eprintln!("{}", dsh::experimental_note());
+        eprintln!("Launching dsh ...");
+        let argv = dsh::launch_args(&args.harness_args);
+        let environment = dsh::launch_environment(&api_key);
+        harness::launch::exec(Harness::Dsh, &binary, &argv, &environment)
+    }
+}
+
 fn print_login_report(report: LoginReport, json: bool) -> Result<(), TcampError> {
     if json {
         return output::print_json(&SuccessReport {
@@ -1236,6 +1397,7 @@ struct HarnessStatusReport {
     configured: bool,
     target: String,
     conflict: bool,
+    experimental: bool,
 }
 
 fn print_status_report(report: status::Snapshot, json: bool) -> Result<(), TcampError> {
@@ -1255,6 +1417,7 @@ fn print_status_report(report: status::Snapshot, json: bool) -> Result<(), Tcamp
                     configured: status.configured,
                     target: status.target.display().to_string(),
                     conflict: status.conflict,
+                    experimental: status.experimental,
                 },
             )
         })
@@ -1284,14 +1447,15 @@ fn print_status_report(report: status::Snapshot, json: bool) -> Result<(), Tcamp
         report.connection.credentials_path.display()
     );
     println!();
-    println!("Harness  Installed  Configured  Conflict  Target");
+    println!("Harness  Installed  Configured  Conflict  Stability  Target");
     for (name, status) in &report.harnesses {
         println!(
-            "{:<8} {:<10} {:<11} {:<9} {}",
+            "{:<8} {:<10} {:<11} {:<9} {:<12} {}",
             name,
             yes_no(status.installed),
             yes_no(status.configured),
             yes_no(status.conflict),
+            stability(status),
             status.target.display()
         );
     }
@@ -1301,6 +1465,14 @@ fn print_status_report(report: status::Snapshot, json: bool) -> Result<(), Tcamp
 
 fn yes_no(value: bool) -> &'static str {
     if value { "yes" } else { "no" }
+}
+
+fn stability(status: &status::HarnessStatus) -> &'static str {
+    if status.experimental {
+        "experimental"
+    } else {
+        "stable"
+    }
 }
 
 fn print_warnings(warnings: &[Warning]) {

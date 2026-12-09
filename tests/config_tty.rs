@@ -122,3 +122,58 @@ fn yes_skips_the_first_write_prompt() {
             .contains("\"ANTHROPIC_MODEL\"")
     );
 }
+
+#[test]
+fn dsh_first_write_prompts_on_a_tty_and_writes_on_yes() {
+    let env = TestEnv::new();
+    login(&env);
+
+    let mut command = env.std_command();
+    command.args(["dsh", "--no-launch"]);
+    let output = run_pty(
+        command,
+        &[PtyStep {
+            await_text: "Write it? [Y/n] ",
+            send: YES_INPUT,
+        }],
+    );
+
+    assert_success(&output);
+    assert!(
+        output.output.contains(&format!(
+            "Config target: {}",
+            env.dsh_patch_path().display()
+        )),
+        "pty output: {}",
+        output.output
+    );
+    assert!(
+        fs::read_to_string(env.dsh_patch_path())
+            .expect("read patch")
+            .contains("llm-pi-ai")
+    );
+}
+
+#[test]
+fn dsh_first_write_prompt_declines_without_writing() {
+    let env = TestEnv::new();
+    login(&env);
+
+    let mut command = env.std_command();
+    command.args(["dsh", "--no-launch"]);
+    let output = run_pty(
+        command,
+        &[PtyStep {
+            await_text: "Write it? [Y/n] ",
+            send: NO_INPUT,
+        }],
+    );
+
+    assert_success(&output);
+    assert!(
+        output.output.contains("No changes."),
+        "pty output: {}",
+        output.output
+    );
+    assert!(!env.dsh_patch_path().exists());
+}

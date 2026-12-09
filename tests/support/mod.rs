@@ -30,6 +30,7 @@ pub struct TestEnv {
     pub claude_config: PathBuf,
     pub pi_agent: PathBuf,
     pub kimi_home: PathBuf,
+    pub dsh_home: PathBuf,
     pub bin_dir: PathBuf,
 }
 
@@ -43,6 +44,7 @@ impl TestEnv {
         let claude_config = root.join("claude");
         let pi_agent = root.join("pi-agent");
         let kimi_home = root.join("kimi-code");
+        let dsh_home = root.join("dsh-home");
         let bin_dir = root.join("bin");
         for dir in [
             &home,
@@ -51,6 +53,7 @@ impl TestEnv {
             &claude_config,
             &pi_agent,
             &kimi_home,
+            &dsh_home,
             &bin_dir,
         ] {
             fs::create_dir_all(dir).expect("create fixture directory");
@@ -65,6 +68,7 @@ impl TestEnv {
             claude_config,
             pi_agent,
             kimi_home,
+            dsh_home,
             bin_dir,
         }
     }
@@ -80,6 +84,7 @@ impl TestEnv {
             .env("CLAUDE_CONFIG_DIR", &self.claude_config)
             .env("PI_CODING_AGENT_DIR", &self.pi_agent)
             .env("KIMI_CODE_HOME", &self.kimi_home)
+            .env("DSH_HOME", &self.dsh_home)
             .env(
                 "TCAMP_TEST_CLAUDE_MANAGED_SETTINGS",
                 self.root.join("missing-managed-settings.json"),
@@ -105,6 +110,21 @@ impl TestEnv {
 
     pub fn fake_harness(&self, name: &str, version: &str) -> FakeHarness {
         FakeHarness::new(&self.bin_dir, name, version, 0)
+    }
+
+    /// dsh's `--version` prints the bare version string, so the fake harness
+    /// for it must too: the verified-version whitelist compares whole lines.
+    pub fn fake_dsh(&self, version: &str) -> FakeHarness {
+        FakeHarness::new_bare(&self.bin_dir, "dsh", version, 0)
+    }
+
+    pub fn fake_node(&self, version: &str) {
+        let path = self.bin_dir.join("node");
+        let script = format!(
+            "#!/bin/sh\nif [ \"${{1:-}}\" = \"--version\" ]; then\n  printf '%s\\n' '{version}'\n  exit 0\nfi\nexit 0\n"
+        );
+        fs::write(&path, script).expect("write fake node");
+        make_executable(&path);
     }
 
     pub fn fake_harness_with_exit_code(
@@ -150,6 +170,38 @@ impl TestEnv {
     pub fn kimi_config_path(&self) -> PathBuf {
         self.kimi_home.join("config.toml")
     }
+
+    pub fn dsh_profile_dir(&self) -> PathBuf {
+        self.dsh_home.join("profiles").join("tokencamp")
+    }
+
+    pub fn dsh_patch_path(&self) -> PathBuf {
+        self.dsh_profile_dir().join("cordis.patch.yml")
+    }
+
+    /// The four files dsh's web template generates inside the harness
+    /// profile; `cordis.patch.yml` starts as `[]`.
+    pub fn create_web_profile(&self) -> PathBuf {
+        let profile = self.dsh_profile_dir();
+        fs::create_dir_all(&profile).expect("create dsh harness profile");
+        fs::write(
+            profile.join("package.json"),
+            r#"{"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base","@deepseek-ai/dsh-web-app"]}}}"#,
+        )
+        .expect("write dsh package.json");
+        fs::write(profile.join("cordis.yml"), "").expect("write dsh cordis.yml");
+        fs::write(profile.join("pnpm-workspace.yaml"), "packages: []\n")
+            .expect("write dsh pnpm-workspace.yaml");
+        fs::write(profile.join("cordis.patch.yml"), "[]\n").expect("write dsh cordis.patch.yml");
+        profile
+    }
+
+    pub fn write_dsh_patch(&self, contents: &str) -> PathBuf {
+        fs::create_dir_all(self.dsh_profile_dir()).expect("create dsh harness profile");
+        let path = self.dsh_patch_path();
+        fs::write(&path, contents).expect("write dsh cordis.patch.yml");
+        path
+    }
 }
 
 pub fn model_routes() -> Vec<(&'static str, MockResponse)> {
@@ -189,10 +241,18 @@ pub struct FakeHarness {
 
 impl FakeHarness {
     fn new(bin_dir: &Path, name: &str, version: &str, exit_code: i32) -> Self {
+        let version_line = format!("{name} {version}");
+        Self::build(bin_dir, name, &version_line, exit_code)
+    }
+
+    fn new_bare(bin_dir: &Path, name: &str, version: &str, exit_code: i32) -> Self {
+        Self::build(bin_dir, name, version, exit_code)
+    }
+
+    fn build(bin_dir: &Path, name: &str, version_line: &str, exit_code: i32) -> Self {
         let path = bin_dir.join(name);
         let args_log = bin_dir.join(format!("{name}.args"));
         let env_log = bin_dir.join(format!("{name}.env"));
-        let version_line = format!("{name} {version}");
         let script = format!(
             "#!/bin/sh\n\
              set -eu\n\
@@ -203,7 +263,7 @@ impl FakeHarness {
              printf '%s\\n' \"$@\" > {args}\n\
              /usr/bin/env > {env}\n\
              exit {exit_code}\n",
-            version = shell_quote_str(&version_line),
+            version = shell_quote_str(version_line),
             args = shell_quote_path(&args_log),
             env = shell_quote_path(&env_log),
         );

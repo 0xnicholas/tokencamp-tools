@@ -38,6 +38,7 @@ fn help_lists_the_command_tree() {
             "claude",
             "pi",
             "kimi",
+            "dsh",
             "login",
             "logout",
             "status",
@@ -62,6 +63,24 @@ fn bare_run_prints_help_and_detected_harnesses() {
         .success()
         .stdout(predicate::str::contains("Usage: tcamp"))
         .stdout(predicate::str::contains("Detected harnesses: pi"))
+        .stderr("");
+}
+
+#[test]
+fn help_marks_dsh_as_experimental_and_detection_carries_the_marker() {
+    let env = TestEnv::new();
+    env.fake_harness("pi", "1.4.0");
+    env.fake_dsh("0.2.2-rc.1");
+
+    env.command()
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "Harnesses: claude, pi, kimi, dsh (experimental)",
+        ))
+        .stdout(predicate::str::contains(
+            "Detected harnesses: pi, dsh (experimental)",
+        ))
         .stderr("");
 }
 
@@ -148,6 +167,9 @@ fn codex_exits_2_with_scope_hint_and_writes_nothing() {
         ))
         .stderr(predicate::str::contains(
             "hint: Codex is not supported in v1",
+        ))
+        .stderr(predicate::str::contains(
+            "claude, pi, kimi, and dsh (experimental)",
         ))
         .stderr(predicate::str::contains("README.md"));
 

@@ -8,7 +8,7 @@ use crate::cli::UninstallArgs;
 use crate::config::manifest::Manifest;
 use crate::config::{self, backup, fs as config_fs, lock};
 use crate::errors::TcampError;
-use crate::harness::{Harness, claude, kimi, pi};
+use crate::harness::{Harness, claude, dsh, kimi, pi};
 use crate::output;
 use crate::terminal;
 use crate::warnings::Warning;
@@ -363,6 +363,7 @@ fn plan_harness(
             }
             Harness::Pi => pi::plan_removal(&path, &existing, entry, force),
             Harness::Kimi => kimi::plan_removal(&path, &existing, entry, force),
+            Harness::Dsh => Ok(dsh::plan_removal(&existing, entry)),
         };
         let removal = match removal {
             Ok(removal) => removal,
@@ -411,6 +412,7 @@ fn primary_targets(harness: Harness) -> Result<Vec<PathBuf>, TcampError> {
             Ok(vec![paths.models, paths.settings])
         }
         Harness::Kimi => Ok(vec![kimi::paths()?.config]),
+        Harness::Dsh => Ok(vec![dsh::paths()?.patch]),
     }
 }
 

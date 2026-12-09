@@ -7,9 +7,14 @@ use crate::harness::Harness;
 use crate::warnings::Warning;
 
 pub fn binary_path(harness: Harness) -> Option<PathBuf> {
+    binary_on_path(harness.binary())
+}
+
+/// The first executable `name` on PATH, in PATH order.
+pub fn binary_on_path(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
-        .map(|directory| directory.join(harness.binary()))
+        .map(|directory| directory.join(name))
         .find(|candidate| is_executable(candidate))
 }
 
@@ -31,6 +36,7 @@ fn install_url(harness: Harness) -> &'static str {
         Harness::Claude => "https://docs.anthropic.com/en/docs/claude-code/setup",
         Harness::Pi => "https://github.com/badlogic/pi-mono",
         Harness::Kimi => "https://www.kimi.com/code",
+        Harness::Dsh => "https://github.com/deepseek-ai/deepseek-harness",
     }
 }
 

@@ -152,6 +152,63 @@ fn first_launch_on_a_tty_prompts_for_the_key_then_the_overlay() {
 }
 
 #[test]
+fn first_dsh_launch_on_a_tty_prompts_for_the_key_then_the_patch() {
+    let env = TestEnv::new();
+    let server = MockServer::start_sequence(vec![
+        MockResponse::json(404, r#"{"error":{"code":"generation_not_found"}}"#),
+        MockResponse::json(200, r#"{"id":"model"}"#),
+    ]);
+    let dsh = env.fake_dsh("0.2.2-rc.1");
+    env.fake_node("v24.9.0");
+
+    let mut command = env.std_command();
+    command
+        .args(["dsh"])
+        .env("TOKENCAMP_BASE_URL", server.url(""));
+    let output = run_pty(
+        command,
+        &[
+            PtyStep {
+                await_text: "API key: ",
+                send: "sk-0123456789abcdef0123456789abcdef\n",
+            },
+            PtyStep {
+                await_text: "Write it? [Y/n] ",
+                send: "y\n",
+            },
+        ],
+    );
+
+    assert_eq!(
+        output.status.as_ref().and_then(|status| status.code()),
+        Some(0),
+        "pty output: {}",
+        output.output
+    );
+    assert!(
+        !output.output.contains(KEY),
+        "the hidden key input must not be echoed: {}",
+        output.output
+    );
+    assert!(
+        output
+            .output
+            .contains("note: dsh support is experimental and verified with dsh 0.2.2-rc.1 only"),
+        "pty output: {}",
+        output.output
+    );
+    assert!(
+        output.output.contains("Launching dsh ..."),
+        "pty output: {}",
+        output.output
+    );
+    assert!(env.credentials_path().exists());
+    assert!(env.dsh_patch_path().exists());
+    assert_eq!(dsh.args(), ["--profile", "tokencamp"]);
+    assert_eq!(dsh.env_value("TOKENCAMP_API_KEY").as_deref(), Some(KEY));
+}
+
+#[test]
 fn a_non_tty_launch_without_a_key_exits_2_without_prompting() {
     let env = TestEnv::new();
     env.fake_harness("claude", "2.1.316");

@@ -142,7 +142,18 @@ fn doctor_json_with_a_key_reports_source_and_offline_verification() {
     assert_eq!(value["harnesses"]["claude"]["installed"], "2.1.316");
     assert_eq!(value["harnesses"]["pi"]["installed"], "1.4.0");
     assert_eq!(value["harnesses"]["kimi"]["installed"], "2.1.1");
-    assert!(value["warnings"].as_array().expect("warnings").is_empty());
+    // The uninstalled, unconfigured dsh warns on its binary and Node checks.
+    let warnings: Vec<&str> = value["warnings"]
+        .as_array()
+        .expect("warnings")
+        .iter()
+        .map(|warning| warning.as_str().expect("warning id"))
+        .collect();
+    assert_eq!(
+        warnings,
+        vec!["harness.dsh.binary", "harness.dsh.node"],
+        "warnings: {warnings:?}"
+    );
     assert!(!stdout(&output).contains(KEY), "full API key leaked");
 }
 

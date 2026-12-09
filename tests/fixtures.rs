@@ -20,6 +20,7 @@ fn test_env_isolates_home_and_xdg_directories() {
         &first.claude_config,
         &first.pi_agent,
         &first.kimi_home,
+        &first.dsh_home,
         &first.bin_dir,
     ] {
         assert!(dir.is_dir(), "{dir:?} should exist");
@@ -27,6 +28,7 @@ fn test_env_isolates_home_and_xdg_directories() {
     assert_ne!(first.claude_config, second.claude_config);
     assert_ne!(first.pi_agent, second.pi_agent);
     assert_ne!(first.kimi_home, second.kimi_home);
+    assert_ne!(first.dsh_home, second.dsh_home);
 }
 
 #[test]
