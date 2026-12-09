@@ -170,6 +170,10 @@ pub fn model_routes() -> Vec<(&'static str, MockResponse)> {
             "/v1/models/kimi/kimi-k2.7-code",
             MockResponse::json(200, r#"{"id":"model"}"#),
         ),
+        (
+            "/v1/models/deepseek/deepseek-v4.1-flash",
+            MockResponse::json(200, r#"{"id":"model"}"#),
+        ),
     ]
 }
 

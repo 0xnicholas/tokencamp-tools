@@ -75,7 +75,7 @@ fn backup_files(env: &TestEnv) -> Vec<PathBuf> {
 }
 
 #[test]
-fn configure_writes_models_json_with_the_provider_and_five_models() {
+fn configure_writes_models_json_with_the_provider_and_six_models() {
     let env = TestEnv::new();
     let server = model_server();
     login(&env, &server.url(""));
@@ -117,6 +117,7 @@ fn configure_writes_models_json_with_the_provider_and_five_models() {
             "zhipu/glm-5.3-flash",
             "kimi/kimi-k2.7-code",
             "tokencamp/auto",
+            "deepseek/deepseek-v4.1-flash",
         ]
     );
 
@@ -126,6 +127,7 @@ fn configure_writes_models_json_with_the_provider_and_five_models() {
         ("zhipu/glm-5.3-flash", 1_048_576, 32768),
         ("kimi/kimi-k2.7-code", 262_144, 32768),
         ("tokencamp/auto", 200_000, 8192),
+        ("deepseek/deepseek-v4.1-flash", 1_048_576, 32768),
     ] {
         let entry = model(provider, id);
         assert_eq!(entry["contextWindow"], context, "context for {id}");
@@ -152,6 +154,31 @@ fn configure_writes_models_json_with_the_provider_and_five_models() {
         model(provider, "zhipu/glm-5.3-flash")["input"],
         serde_json::json!(["text", "image"])
     );
+    assert_eq!(
+        model(provider, "deepseek/deepseek-v4.1-flash")["input"],
+        serde_json::json!(["text", "image"])
+    );
+    assert_eq!(
+        model(provider, "deepseek/deepseek-v4.1-flash")["name"],
+        "DeepSeek V4.1 Flash"
+    );
+    assert_eq!(
+        model(provider, "deepseek/deepseek-v4.1-flash")["samplingParams"],
+        serde_json::json!({"thinking": {"type": "disabled"}}),
+        "v4.1-flash must carry thinking-disabled samplingParams"
+    );
+    for id in [
+        "zhipu/glm-5.3",
+        "deepseek/deepseek-v4-pro",
+        "zhipu/glm-5.3-flash",
+        "kimi/kimi-k2.7-code",
+        "tokencamp/auto",
+    ] {
+        assert!(
+            model(provider, id).get("samplingParams").is_none(),
+            "samplingParams must only be written for v4.1-flash, not {id}"
+        );
+    }
 
     let settings = settings_value(&env);
     assert_eq!(settings["defaultProvider"], "tokencamp");
@@ -161,6 +188,131 @@ fn configure_writes_models_json_with_the_provider_and_five_models() {
     assert!(!env.pi_auth_path().exists());
     assert!(!env.root.join(".pi").exists());
     assert!(!models_text(&env).contains(KEY));
+}
+
+#[test]
+fn an_existing_models_file_only_gains_the_v4_1_flash_entry() {
+    let env = TestEnv::new();
+    let server = all_model_server();
+    let base_url_v1 = format!("{}/v1", server.url(""));
+    login(&env, &server.url(""));
+    let existing = format!(
+        r#"{{
+  "$schema": "https://pi.dev/schemas/models.schema.json",
+  "providers": {{
+    "tokencamp": {{
+      "name": "tokencamp",
+      "baseUrl": "{base_url_v1}",
+      "api": "openai-completions",
+      "apiKey": "$TOKENCAMP_API_KEY",
+      "compat": {{
+        "maxTokensField": "max_tokens",
+        "supportsDeveloperRole": false,
+        "supportsStore": false,
+        "supportsReasoningEffort": false
+      }},
+      "models": [
+        {{
+          "id": "zhipu/glm-5.3",
+          "name": "GLM 5.3",
+          "input": ["text"],
+          "contextWindow": 1048576,
+          "maxTokens": 32768,
+          "compat": {{
+            "maxTokensField": "max_tokens",
+            "supportsDeveloperRole": false,
+            "supportsStore": false,
+            "supportsReasoningEffort": false
+          }}
+        }},
+        {{
+          "id": "deepseek/deepseek-v4-pro",
+          "name": "DeepSeek V4 Pro",
+          "input": ["text"],
+          "contextWindow": 1048576,
+          "maxTokens": 32768,
+          "compat": {{
+            "maxTokensField": "max_tokens",
+            "supportsDeveloperRole": false,
+            "supportsStore": false,
+            "supportsReasoningEffort": false
+          }}
+        }},
+        {{
+          "id": "zhipu/glm-5.3-flash",
+          "name": "GLM 5.3 Flash",
+          "input": ["text", "image"],
+          "contextWindow": 1048576,
+          "maxTokens": 32768,
+          "compat": {{
+            "maxTokensField": "max_tokens",
+            "supportsDeveloperRole": false,
+            "supportsStore": false,
+            "supportsReasoningEffort": false
+          }}
+        }},
+        {{
+          "id": "kimi/kimi-k2.7-code",
+          "name": "Kimi K2.7 Code",
+          "input": ["text"],
+          "contextWindow": 262144,
+          "maxTokens": 32768,
+          "compat": {{
+            "maxTokensField": "max_tokens",
+            "supportsDeveloperRole": false,
+            "supportsStore": false,
+            "supportsReasoningEffort": false
+          }}
+        }},
+        {{
+          "id": "tokencamp/auto",
+          "name": "Tokencamp Auto",
+          "input": ["text"],
+          "contextWindow": 200000,
+          "maxTokens": 8192,
+          "compat": {{
+            "maxTokensField": "max_tokens",
+            "supportsDeveloperRole": false,
+            "supportsStore": false,
+            "supportsReasoningEffort": false
+          }}
+        }}
+      ]
+    }}
+  }}
+}}
+"#
+    );
+    fs::write(models_path(&env), &existing).expect("write models.json");
+
+    let output = run(&env, &["pi", "--no-launch", "--force"]);
+
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let appended = r#"        },
+        {
+          "id": "deepseek/deepseek-v4.1-flash",
+          "name": "DeepSeek V4.1 Flash",
+          "input": ["text", "image"],
+          "contextWindow": 1048576,
+          "maxTokens": 32768,
+          "samplingParams": {
+            "thinking": {
+              "type": "disabled"
+            }
+          },
+          "compat": {
+            "maxTokensField": "max_tokens",
+            "supportsDeveloperRole": false,
+            "supportsStore": false,
+            "supportsReasoningEffort": false
+          }
+        }
+      ]"#;
+    assert_eq!(
+        models_text(&env),
+        existing.replacen("        }\n      ]", appended, 1),
+        "the update must only append the v4.1-flash entry: order, comments, key order, and whitespace of the existing entries stay byte-identical"
+    );
 }
 
 #[test]
@@ -278,8 +430,8 @@ fn configure_preserves_jsonc_comments_trailing_commas_and_unknown_fields() {
     assert_eq!(model(provider, "user/extra")["name"], "extra");
     assert_eq!(
         provider["models"].as_array().expect("models").len(),
-        6,
-        "the user model must be preserved alongside the five managed models"
+        7,
+        "the user model must be preserved alongside the six managed models"
     );
 }
 
@@ -452,6 +604,7 @@ fn adoption_only_claims_the_models_that_tcamp_creates() {
             "zhipu/glm-5.3-flash",
             "kimi/kimi-k2.7-code",
             "tokencamp/auto",
+            "deepseek/deepseek-v4.1-flash",
         ],
         "the pre-existing model must not be claimed as tcamp-created"
     );
@@ -496,6 +649,7 @@ fn configure_records_ownership_and_reports_drift() {
             "zhipu/glm-5.3-flash",
             "kimi/kimi-k2.7-code",
             "tokencamp/auto",
+            "deepseek/deepseek-v4.1-flash",
         ]
     );
     assert!(
@@ -632,39 +786,59 @@ fn configure_does_not_write_project_or_store_files() {
 
 #[test]
 fn a_missing_model_exits_2_without_writing() {
-    let env = TestEnv::new();
-    let server = MockServer::start_routes(vec![(
-        "/v1/models/zhipu/glm-5.3",
-        MockResponse::json(404, r#"{"error":{"code":"model_not_found"}}"#),
-    )]);
-    login(&env, &server.url(""));
+    for (model, path) in [
+        ("zhipu/glm-5.3", "/v1/models/zhipu/glm-5.3"),
+        (
+            "deepseek-v4.1-flash",
+            "/v1/models/deepseek/deepseek-v4.1-flash",
+        ),
+    ] {
+        let env = TestEnv::new();
+        let server = MockServer::start_routes(vec![(
+            path,
+            MockResponse::json(404, r#"{"error":{"code":"model_not_found"}}"#),
+        )]);
+        login(&env, &server.url(""));
 
-    let output = run(&env, &["pi", "--no-launch"]);
+        let output = run(&env, &["pi", "--no-launch", "--model", model]);
 
-    assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
-    assert!(
-        stderr(&output).contains("zhipu/glm-5.3"),
-        "stderr: {}",
-        stderr(&output)
-    );
-    assert!(!models_path(&env).exists());
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "model {model}: stderr: {}",
+            stderr(&output)
+        );
+        assert!(
+            stderr(&output).contains(model),
+            "model {model}: stderr: {}",
+            stderr(&output)
+        );
+        assert!(!models_path(&env).exists());
+    }
 }
 
 #[test]
 fn a_model_check_network_failure_warns_and_continues() {
-    let env = TestEnv::new();
-    let base_url = env.unused_loopback_url();
-    login(&env, &base_url);
+    for model in ["zhipu/glm-5.3", "deepseek-v4.1-flash"] {
+        let env = TestEnv::new();
+        let base_url = env.unused_loopback_url();
+        login(&env, &base_url);
 
-    let output = run(&env, &["pi", "--no-launch"]);
+        let output = run(&env, &["pi", "--no-launch", "--model", model]);
 
-    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
-    assert!(
-        stderr(&output).contains("model_check_failed"),
-        "stderr: {}",
-        stderr(&output)
-    );
-    assert!(models_path(&env).exists());
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "model {model}: stderr: {}",
+            stderr(&output)
+        );
+        assert!(
+            stderr(&output).contains("model_check_failed"),
+            "model {model}: stderr: {}",
+            stderr(&output)
+        );
+        assert!(models_path(&env).exists());
+    }
 }
 
 fn all_model_server() -> MockServer {
@@ -755,8 +929,13 @@ fn model_aliases_resolve_to_the_exposed_canonical_ids() {
         ("glm-5.3-flash", "zhipu/glm-5.3-flash"),
         ("kimi-k2.7-code", "kimi/kimi-k2.7-code"),
         ("auto", "tokencamp/auto"),
+        ("deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash"),
         ("zhipu/glm-5.3", "zhipu/glm-5.3"),
         ("tokencamp/auto", "tokencamp/auto"),
+        (
+            "deepseek/deepseek-v4.1-flash",
+            "deepseek/deepseek-v4.1-flash",
+        ),
     ] {
         let env = TestEnv::new();
         let server = all_model_server();
@@ -785,13 +964,19 @@ fn model_aliases_resolve_to_the_exposed_canonical_ids() {
 }
 
 #[test]
-fn an_invalid_model_exits_2_and_lists_the_five_exposed_models() {
+fn an_invalid_model_exits_2_and_lists_the_six_exposed_models() {
     let env = TestEnv::new();
     let server = all_model_server();
     login(&env, &server.url(""));
     let pi = env.fake_harness("pi", "1.4.0");
 
-    for invalid in ["", "not-a-model", "@preset/fast", "~family-latest"] {
+    for invalid in [
+        "",
+        "not-a-model",
+        "@preset/fast",
+        "~family-latest",
+        "deepseek-flash",
+    ] {
         let output = run(&env, &["pi", "--model", invalid]);
 
         assert_eq!(
@@ -808,6 +993,7 @@ fn an_invalid_model_exits_2_and_lists_the_five_exposed_models() {
             "zhipu/glm-5.3-flash",
             "kimi/kimi-k2.7-code",
             "tokencamp/auto",
+            "deepseek/deepseek-v4.1-flash",
         ] {
             assert!(
                 message.contains(available),
@@ -843,6 +1029,28 @@ fn tokencamp_model_overrides_the_launch_and_an_empty_value_is_ignored() {
             "tokencamp".to_string(),
             "--model".to_string(),
             "kimi/kimi-k2.7-code".to_string(),
+        ]
+    );
+
+    let env = TestEnv::new();
+    let server = all_model_server();
+    login(&env, &server.url(""));
+    let pi = env.fake_harness("pi", "1.4.0");
+    let output = env
+        .command()
+        .args(["pi"])
+        .env("TOKENCAMP_MODEL", "deepseek-v4.1-flash")
+        .output()
+        .expect("run tcamp");
+
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(
+        pi.args(),
+        vec![
+            "--provider".to_string(),
+            "tokencamp".to_string(),
+            "--model".to_string(),
+            "deepseek/deepseek-v4.1-flash".to_string(),
         ]
     );
 
@@ -904,7 +1112,7 @@ fn the_model_override_does_not_change_the_config() {
             .as_array()
             .expect("models")
             .len(),
-        5
+        6
     );
     assert_eq!(
         model(provider(&models), "zhipu/glm-5.3")["contextWindow"],
@@ -985,6 +1193,23 @@ fn preflight_checks_only_the_launch_model() {
         .map(|request| request.path)
         .collect();
     assert_eq!(paths, vec!["/v1/models/tokencamp/auto".to_string()]);
+
+    let env = TestEnv::new();
+    let server = all_model_server();
+    login(&env, &server.url(""));
+    env.fake_harness("pi", "1.4.0");
+
+    let output = run(&env, &["pi", "--model", "deepseek-v4.1-flash"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let paths: Vec<String> = server
+        .requests()
+        .into_iter()
+        .map(|request| request.path)
+        .collect();
+    assert_eq!(
+        paths,
+        vec!["/v1/models/deepseek/deepseek-v4.1-flash".to_string()]
+    );
 }
 
 #[test]

@@ -1615,45 +1615,55 @@ fn inspect_messages(configured: bool, context: NetworkContext<'_>) -> Check {
 }
 
 fn static_mapping(harness: Harness) -> Result<Vec<String>, Vec<String>> {
-    let (ids, aliases) = match harness {
+    let (ids, aliases, expected) = match harness {
         Harness::Claude => {
+            let expected = 1 + models::CLAUDE_SLOTS.len();
             let mut expressions = vec![models::DEFAULT_MAIN_MODEL.to_string()];
             expressions.extend(
                 models::CLAUDE_SLOTS
                     .iter()
                     .map(|model| (*model).to_string()),
             );
-            if expressions.len() != 5 {
+            if expressions.len() != expected {
                 return Err(vec![format!(
                     "expected a main model and four Claude slots, found {} entries",
                     expressions.len()
                 )]);
             }
-            (expressions, None)
+            (expressions, None, expected)
         }
-        Harness::Pi => (
-            pi::exposed_ids().into_iter().map(str::to_string).collect(),
-            None,
-        ),
-        Harness::Kimi => (
-            kimi::exposed_model_ids()
+        Harness::Pi => {
+            let exposed = pi::exposed_ids();
+            let expected = exposed.len();
+            (
+                exposed.into_iter().map(str::to_string).collect(),
+                None,
+                expected,
+            )
+        }
+        Harness::Kimi => {
+            let exposed = kimi::exposed_model_ids();
+            let expected = exposed.len();
+            let aliases = kimi::exposed_aliases()
                 .into_iter()
                 .map(str::to_string)
-                .collect(),
-            Some(
-                kimi::exposed_aliases()
-                    .into_iter()
-                    .map(str::to_string)
-                    .collect::<Vec<_>>(),
-            ),
-        ),
+                .collect::<Vec<_>>();
+            (
+                exposed.into_iter().map(str::to_string).collect(),
+                Some(aliases),
+                expected,
+            )
+        }
     };
     let mut ids = ids;
     apply_test_mapping_break(harness, &mut ids);
 
     let mut problems = Vec::new();
-    if ids.len() != 5 {
-        problems.push(format!("expected 5 mapped models, found {}", ids.len()));
+    if ids.len() != expected {
+        problems.push(format!(
+            "expected {expected} mapped models, found {}",
+            ids.len()
+        ));
     }
     let mut unique: Vec<String> = Vec::new();
     for id in &ids {

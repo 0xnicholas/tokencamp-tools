@@ -82,7 +82,7 @@
 40. **Claude 版本**：作为 Claude Code 用户，我希望低于 `2.1.304` 只警告，以便不阻塞但知道风险。
 41. **Pi models.json**：作为 Pi 用户，我希望 tcamp 写 `models.json` 的 `providers.tokencamp`，保留注释、trailing comma 和键序，以便不破坏我的文件。
 42. **Pi Provider entry**：作为 Pi 用户，我希望 Provider entry 使用 `openai-completions`、Bearer 和 `$TOKENCAMP_API_KEY`，以便直接走 `/v1/chat/completions`。
-43. **Pi 模型**：作为 Pi 用户，我希望看到 5 个精选 Catalog model，以便选择主、强、便宜、Kimi coding 和 auto。
+43. **Pi 模型**：作为 Pi 用户，我希望看到 6 个精选 Catalog model，以便选择主、强、便宜、Kimi coding、auto 和 1M context + 视觉的 v4.1-flash。
 44. **Pi 默认值**：作为 Pi 用户，我希望默认 Provider entry / 模型只在缺失或为空时补，以便不覆盖我的选择。
 45. **Pi 遮蔽**：作为 Pi 用户，我希望 `auth.json` 有 `tokencamp` 或损坏时拒绝 Launch，以便不会用旧 key。
 46. **Pi Launch**：作为 Pi 用户，我希望 `tcamp pi` 用 `--provider tokencamp --model <id>` Launch，以便本次选择明确。
@@ -301,9 +301,9 @@ verified_at = "2026-11-01T10:00:01Z"
 | `compat.supportsStore` | `false` |
 | `compat.supportsReasoningEffort` | `false` |
 
-- `models[]` 5 项：`zhipu/glm-5.3`、`deepseek/deepseek-v4-pro`、`zhipu/glm-5.3-flash`、`kimi/kimi-k2.7-code`、`tokencamp/auto`。每项含 `id`、`name`、`input`（默认 `["text"]`；`zhipu/glm-5.3-flash` 加 `"image"`）、`contextWindow`、`maxTokens`、必要的模型级 `compat`；不写 `cost`。
+- `models[]` 6 项（顺序跟随共享目录表）：`zhipu/glm-5.3`、`deepseek/deepseek-v4-pro`、`zhipu/glm-5.3-flash`、`kimi/kimi-k2.7-code`、`tokencamp/auto`、`deepseek/deepseek-v4.1-flash`。每项含 `id`、`name`、`input`（默认 `["text"]`；`zhipu/glm-5.3-flash` 与 `deepseek/deepseek-v4.1-flash` 加 `"image"`）、`contextWindow`、`maxTokens`、必要的模型级 `compat`；不写 `cost`。仅 `deepseek/deepseek-v4.1-flash` 额外写模型级 `samplingParams: {"thinking": {"type": "disabled"}}`（tokencamp 网关不往返 `reasoning_content`，Pi 上的 tool loop 须是 thinking-disabled tool loop）。已有 `models.json` 只把 `deepseek/deepseek-v4.1-flash` 追加到 `models[]` 末尾；已有条目的顺序、注释、trailing comma、键序与空白不变。
 - `defaultProvider: "tokencamp"` / `defaultModel: "zhipu/glm-5.3"` 仅在缺失或为空时补；不覆盖已有选择。tcamp 写入的默认值记录进 manifest；Uninstall 只在仍等于 last-written 且用户未改时删除。
-- Launch：`pi --provider tokencamp --model <id>`，并注入 `TOKENCAMP_API_KEY`。`--model` 只接受 5 个暴露模型或 alias；非法 exit 2 并列出 5 个。
+- Launch：`pi --provider tokencamp --model <id>`，并注入 `TOKENCAMP_API_KEY`。`--model` 只接受 6 个暴露模型或 alias（alias `deepseek-v4.1-flash` 映射 canonical id）；非法 exit 2 并列出 6 个。
 - 不使用 `openai-responses`（tool loop 第二轮会因 `function_call_output` 400）；不默认使用 `anthropic-messages`；不写项目级 `models.json`；不写 `models-store.json`；不读写 `auth.json` 的值。
 - Pi `auth.json` 顶层有 `tokencamp` 或文件损坏 → 拒绝 Launch；提示删条目或切换登录。不读值、不打印、不改文件。
 - 版本地板 `1.4.0`；低于地板只 `warn`；未安装时 `--no-launch` 仍写配置，不带 `--no-launch` exit 2。
@@ -468,7 +468,7 @@ verified_at = "2026-11-01T10:00:01Z"
 | `ANTHROPIC_DEFAULT_FABLE_MODEL` | `deepseek/deepseek-v4-pro` |
 
 - Pi 默认 `zhipu/glm-5.3`；Kimi Code 默认 `tokencamp/glm-5.3`；dsh（`v0.3.0`，基于 `v0.2.0` 扩展后的 6 模型共享目录表）默认 `deepseek/deepseek-v4.1-flash`，暴露全部 6 个 Catalog model 且无别名（模型表见 §4 DeepSeek Harness）。
-- Pi / Kimi 暴露 5 个模型：`zhipu/glm-5.3`、`deepseek/deepseek-v4-pro`、`zhipu/glm-5.3-flash`、`kimi/kimi-k2.7-code`、`tokencamp/auto`；`tokencamp/auto` 是显式选项，不是默认。
+- Pi 暴露 6 个模型（`v0.2.0` 起含 `deepseek/deepseek-v4.1-flash`）：`zhipu/glm-5.3`、`deepseek/deepseek-v4-pro`、`zhipu/glm-5.3-flash`、`kimi/kimi-k2.7-code`、`tokencamp/auto`、`deepseek/deepseek-v4.1-flash`；Kimi Code 暴露 5 个模型：`zhipu/glm-5.3`、`deepseek/deepseek-v4-pro`、`zhipu/glm-5.3-flash`、`kimi/kimi-k2.7-code`、`tokencamp/auto`（Kimi 本版不加 v4.1-flash）；`tokencamp/auto` 是显式选项，不是默认。
 - context / max output：
 
 | Harness | context | max output |
@@ -480,7 +480,7 @@ verified_at = "2026-11-01T10:00:01Z"
 
 - 覆盖优先级：`--model` > `TOKENCAMP_MODEL` > 内置默认。只覆盖主 / 默认模型；Claude Code 的 opus / sonnet / haiku / fable Slot 保持不变。对 Claude / Pi / Kimi，`--model` 只影响本次 Launch，不写 Config target；对 dsh（无 `--model` CLI 开关），`--model` / `TOKENCAMP_MODEL` 写入 `agent-default-model.config.model`（只影响新建 agent），且只接受 6 个 canonical Catalog model id（无 alias）。`TOKENCAMP_MODEL` 为空视同未设置。
 - Claude Code 只接受 canonical Catalog model id；拒绝 `auto`、`@preset/...`、`~family-latest`；非法值 exit 2，hint 列出可用 id。
-- Pi / Kimi 只接受 5 个暴露模型（canonical id 或 alias）；未暴露的 id exit 2，hint 列出 5 个。Kimi 的 canonical id 映射到对应 `tokencamp/<name>` alias；`tokencamp/auto` 直接使用。
+- Pi 只接受 6 个暴露模型，Kimi Code 只接受 5 个暴露模型（canonical id 或 alias）；未暴露的 id exit 2，hint 按各 Harness 列出对应暴露模型。Kimi 的 canonical id 映射到对应 `tokencamp/<name>` alias；`tokencamp/auto` 直接使用；v4.1-flash 的两种拼写（canonical id 与 `tokencamp/deepseek-v4.1-flash`）在 Kimi 上都 exit 2。
 - Drift 处理：不做运行时选择或自动回退；Configure / Launch 前尽力用公开 `GET /v1/models/{id}` 校验本次相关模型存在且未过期；网络不可达时警告并继续（不阻塞离线 Configure）；404 时 exit 2，hint 用 `--model` 或升级 `tcamp`。Doctor 重复检查。新模型不会自动进入默认值；`tcamp` 发版更新 curated 表。`/v1/models` 只用于存在性 / 过期检查，不用于选择模型；不依赖 `/feed/models`。
 
 ### 6. Doctor、Verify 与 preflight
@@ -794,12 +794,12 @@ Canonical spec = map + 已关闭 ticket + 本 comment；`SPEC.md` 由实现 effo
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | CFG-PI-01 | T1 | File/path | clean HOME；`PI_CODING_AGENT_DIR` 设置/未设置 | `tcamp pi --no-launch` | 写 `$PI_CODING_AGENT_DIR/models.json`（fallback `~/.pi/agent/models.json`）；新文件含 `$schema` + `providers`；不写项目级 models.json | `tests/config_pi.rs` | PR+rel |
 | CFG-PI-02 | T1 | Provider | configure | 检查 `providers.tokencamp` | `name:"tokencamp"`；`baseUrl:"<root>/v1"`；`api:"openai-completions"`；`apiKey:"$TOKENCAMP_API_KEY"`；`compat.maxTokensField:"max_tokens"`、`supportsDeveloperRole:false`、`supportsStore:false`、`supportsReasoningEffort:false` | `tests/config_pi.rs` | PR+rel |
-| CFG-PI-03 | T1 | Models/defaults | clean；已有 defaultProvider/defaultModel | configure | 5 个模型 `zhipu/glm-5.3`、`deepseek/deepseek-v4-pro`、`zhipu/glm-5.3-flash`、`kimi/kimi-k2.7-code`、`tokencamp/auto`；含 id/name/input/contextWindow/maxTokens/compat；不写 cost；default 仅在缺失/为空时补 | `tests/config_pi.rs` | PR+rel |
+| CFG-PI-03 | T1 | Models/defaults | clean；已有 defaultProvider/defaultModel | configure | 6 个模型 `zhipu/glm-5.3`、`deepseek/deepseek-v4-pro`、`zhipu/glm-5.3-flash`、`kimi/kimi-k2.7-code`、`tokencamp/auto`、`deepseek/deepseek-v4.1-flash`（仅该项 `input` 含 `image` 且带 `samplingParams: {"thinking":{"type":"disabled"}}`）；含 id/name/input/contextWindow/maxTokens/compat；不写 cost；已有 models.json 只追加 v4.1-flash；default 仅在缺失/为空时补 | `tests/config_pi.rs` | PR+rel |
 | CFG-PI-04 | T1 | JSONC preserve | 已有 `//` 注释、trailing comma、未知字段、键序、空白 | configure | 保留注释/trailing comma/键序/空白/缩进；只 upsert；新条目追加；已有文件不强行补 `$schema`；无法保留注释 abort exit 2，`--force` 也不重写 | `tests/config_pi.rs` | PR+rel |
 | CFG-PI-05 | T1 | Ownership | 已有非 tcamp `providers.tokencamp`；manifest 丢失；drift；uninstall | configure/uninstall | unowned 冲突 exit 2；`--force` 备份+adopt、保留未知字段；manifest 记录 ownership/model ids/hash/备份；drift warning 但覆盖；uninstall 语义同 CFG-C-11 | `tests/config_pi.rs` | PR+rel |
 | CFG-PI-06 | T1 | Shadowing | `auth.json` 含 `tokencamp`；损坏；正常 | launch | 含 `tokencamp` 拒绝并提示删条目/切换登录；损坏拒绝；不读值、不打印、不改 `auth.json` | `tests/shadowing.rs` | PR+rel |
 | CFG-PI-07 | T1 | Binary/version | fake `pi` 缺失；版本 1.3.x / 1.4.0 | launch / doctor | 未安装：不带 `--no-launch` exit 2；`--no-launch` 写配置 exit 0；doctor 未安装 warn；低于 1.4.0 warn，启动继续 | `tests/config_pi.rs`、`tests/doctor.rs` | PR+rel |
-| CFG-PI-08 | T1 | Models/tool loop | 5 个暴露模型；local mock chat + tool loop | `tcamp pi --model ...`；mock 两轮 | 只接受 5 个模型/alias；非法 exit 2；写 `openai-completions` 不写 `openai-responses`；`assistant.tool_calls` + `role:"tool"` 两轮成功 | `tests/config_pi.rs`、`tests/mock_pi.rs` | PR+rel |
+| CFG-PI-08 | T1 | Models/tool loop | 6 个暴露模型；local mock chat + tool loop | `tcamp pi --model ...`；mock 两轮 | 只接受 6 个模型/alias（含 `deepseek/deepseek-v4.1-flash` 与 alias `deepseek-v4.1-flash`）；非法 exit 2（含 catalog 没有的 `deepseek-flash`）；写 `openai-completions` 不写 `openai-responses`；`assistant.tool_calls` + `role:"tool"` 两轮成功 | `tests/config_pi.rs`、`tests/mock_pi.rs` | PR+rel |
 
 #### CFG-KIMI — Kimi Code adapter
 
@@ -872,7 +872,7 @@ Canonical spec = map + 已关闭 ticket + 本 comment；`SPEC.md` 由实现 effo
 | DR-06 | T1 | Harness binary | 未选/未安装/低于地板/版本解析失败 | doctor | 未选 skip；未安装 warn；低于地板 warn；`--version` 失败/无法解析 fail；地板 Claude 2.1.304/Pi 1.4.0/Kimi 2.1.1 | `tests/doctor.rs` | PR+rel |
 | DR-07 | T1 | Config/ownership/backups | 未配置；解析损坏；不可写；manifest 缺失/target 缺失/broken symlink；drift；备份缺失 | doctor | 未配置 skip；解析/不可写/target 缺失/symlink fail；manifest ok pass；drift/备份缺失/Claude marker 丢失 warn；manifest schema fail；unowned 冲突 fail | `tests/doctor.rs` | PR+rel |
 | DR-08 | T1 | Shadowing/messages | Claude 可读冲突/managed 不可读；Pi auth；Kimi literal；Claude 默认/verify | doctor | Claude 冲突 fail、managed 不可读 warn；Pi `tokencamp`/损坏 fail；Kimi owned literal warn、unowned literal fail；Claude messages 默认 warn；verify 2xx pass、404 hint、401/402/400/404/5xx fail、403/429 warn | `tests/doctor.rs` | PR+rel |
-| DR-09 | T1 | Models | 离线映射完整/缺槽/禁用值；联网全 200/任一 404/网络失败 | doctor / `--network` | 离线：完整且无禁用值 pass，缺槽/禁用值 fail；联网：全 200 pass，404/网络/超时 fail；检查 Claude 5 个去重 id、Pi/Kimi 5 个 id；`tokencamp/auto` 也查 | `tests/doctor.rs` | PR+rel |
+| DR-09 | T1 | Models | 离线映射完整/缺槽/禁用值；联网全 200/任一 404/网络失败 | doctor / `--network` | 离线：完整且无禁用值 pass，缺槽/禁用值 fail；期望值由各 Harness 暴露表长度派生（Pi 6、Kimi 5、Claude 主模型+四 Slot），不写死；联网：全 200 pass，404/网络/超时 fail；检查 Claude 5 个去重 id、Pi 6 个 id、Kimi 5 个 id；`tokencamp/auto` 也查 | `tests/doctor.rs` | PR+rel |
 | DR-10 | T1 | Exit/filter | fail 数 0/1；用法错误；`--harness` 合法/非法/重复 | doctor | 0 无 fail；1 有 fail；2 仅用法错误；`--harness` 只过滤 harness 块，connection/network 始终显示；非法/重复 exit 2 | `tests/doctor.rs` | PR+rel |
 | DR-11 | T1 | JSON shape | 成功/失败报告；离网 | `doctor --json` | 恰好一个对象；`ok` 与 fail==0 同义；`key.verified` 离线 null；`checks[]` 含 id/scope/harness/status/message/hint/code/request_id；`warnings[]`；`summary` 只统计实际输出 | `tests/doctor_json.rs` | PR+rel |
 | DR-12 | T1 | Preflight | 本地检查；模型 `/v1/models/{id}`；网络不可达；404；`--no-launch`；`--dry-run` | `tcamp <harness>` | preflight 只跑 credential/base URL/binary/config/ownership/conflict/shadowing + 本次相关模型存在性（并行，总预算 2s）；404 exit 2；网络 warn 继续；不跑 auth probe/verify/`--version`；`--no-launch` 跳过 binary/shadow 阻塞但 shadow 仍 warn；`--dry-run` 不联网/不写/不拿锁/不建目录，只查 credential/base URL/config/conflict，diff 后 exit 0/2 | `tests/preflight.rs` | PR+rel |
@@ -884,12 +884,12 @@ Canonical spec = map + 已关闭 ticket + 本 comment；`SPEC.md` 由实现 effo
 
 | ID | Tier | Area | Precondition / Fixture | Action | Expected | Evidence | Gate |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| MOD-01 | T1 | Static table | 三个 harness configure | 检查写入值 | Claude：主 `zhipu/glm-5.3`、opus `deepseek/deepseek-v4-pro`、sonnet `zhipu/glm-5.3`、haiku `zhipu/glm-5.3-flash`、fable `deepseek/deepseek-v4-pro`；Pi/Kimi 5 个模型；context/max output 按 #11 表 | `tests/models.rs` | PR+rel |
+| MOD-01 | T1 | Static table | 三个 harness configure | 检查写入值 | Claude：主 `zhipu/glm-5.3`、opus `deepseek/deepseek-v4-pro`、sonnet `zhipu/glm-5.3`、haiku `zhipu/glm-5.3-flash`、fable `deepseek/deepseek-v4-pro`（Slot 与可选模型不变、不含 v4.1-flash）；Pi 6 个模型、Kimi 5 个模型；context/max output 按 #11 表 | `tests/models.rs` | PR+rel |
 | MOD-02 | T1 | Claude slots | Claude configure | 检查 `env` | 四个 `ANTHROPIC_DEFAULT_*_MODEL` 必写；不用 `auto`/`@preset`/`~family-latest`；`CLAUDE_CODE_MAX_CONTEXT_TOKENS` 取本次主模型+槽位最小已知窗口，未知 200000；输出 32768 | `tests/config_claude.rs` | PR+rel |
-| MOD-03 | T1 | Pi fields | Pi configure | 检查 provider/models | provider/compat 按 CFG-PI-02；models 含 id/name/input/contextWindow/maxTokens/compat；不写 cost；default 仅缺失/为空 | `tests/config_pi.rs` | PR+rel |
+| MOD-03 | T1 | Pi fields | Pi configure | 检查 provider/models | provider/compat 按 CFG-PI-02；models 含 id/name/input/contextWindow/maxTokens/compat，仅 v4.1-flash 加 `samplingParams`；不写 cost；default 仅缺失/为空 | `tests/config_pi.rs` | PR+rel |
 | MOD-04 | T1 | Kimi fields | Kimi configure | 检查 provider/models | alias 5 个；canonical model；`max_output_size=8192`；default 仅缺失/为空 | `tests/config_kimi.rs` | PR+rel |
 | MOD-05 | T1 | Precedence | `--model`、`TOKENCAMP_MODEL`、默认同时存在；env 空串 | launch | `--model` > env > 默认；只覆盖主/默认，不逐槽位；env 空视同未设置；`--model` 只影响本次启动，不改配置 | `tests/models.rs` | PR+rel |
-| MOD-06 | T1 | Validation | Claude canonical / auto / preset / family；Pi/Kimi 5 个/未暴露；`/v1/models/{id}` 404/网络失败 | launch/preflight | Claude 只接受 canonical，非法 exit 2 hint 可用 id；Pi/Kimi 只接受 5 个，非法 exit 2 hint；404 exit 2；网络 warn 继续；不静默回退 | `tests/models.rs` | PR+rel |
+| MOD-06 | T1 | Validation | Claude canonical / auto / preset / family；Pi 6 个/未暴露、Kimi 5 个/未暴露；`/v1/models/{id}` 404/网络失败 | launch/preflight | Claude 只接受 canonical，非法 exit 2 hint 可用 id；Pi 只接受 6 个、Kimi 只接受 5 个，非法 exit 2 hint；404 exit 2；网络 warn 继续；不静默回退 | `tests/models.rs` | PR+rel |
 | MOD-07 | T1 | dsh models | dsh configure / `--model` / `TOKENCAMP_MODEL` | 检查写入 patch 与模型校验 | 复用 6 个共享 Catalog model 顺序与 contextWindow / maxTokens，默认 `deepseek/deepseek-v4.1-flash`；`--model` / `TOKENCAMP_MODEL` 只接受 6 个 canonical id（无 alias），非法 exit 2 不写文件并列出 6 个 id；选中模型写入 `agent-default-model.config.model`；provider 级 `reasoning: off`，仅两个 DeepSeek 模型写 `reasoningEfforts`（off / high / max）与 `thinkingFormat: deepseek` / `requiresReasoningContentOnAssistantMessages: true`；vision 模型显式 `input: [text, image]` | `tests/config_dsh.rs`、`tests/models.rs` | PR+rel |
 
 #### PKG — 打包、分发、发布

@@ -735,6 +735,60 @@ fn an_unowned_kimi_literal_api_key_fails() {
 }
 
 #[test]
+fn the_offline_models_check_reports_each_harness_exposed_model_count() {
+    let env = TestEnv::new();
+    env.login("https://example.test", KEY);
+    let output = run(&env, &["doctor", "--harness", "pi"]);
+
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("6 mapped model(s)"), "board: {text}");
+    for id in [
+        "zhipu/glm-5.3",
+        "deepseek/deepseek-v4-pro",
+        "zhipu/glm-5.3-flash",
+        "kimi/kimi-k2.7-code",
+        "tokencamp/auto",
+        "deepseek/deepseek-v4.1-flash",
+    ] {
+        assert!(text.contains(id), "board must list {id}: {text}");
+    }
+
+    let env = TestEnv::new();
+    env.login("https://example.test", KEY);
+    let output = run(&env, &["doctor", "--harness", "kimi"]);
+
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("5 mapped model(s)"), "board: {text}");
+    for id in [
+        "zhipu/glm-5.3",
+        "deepseek/deepseek-v4-pro",
+        "zhipu/glm-5.3-flash",
+        "kimi/kimi-k2.7-code",
+        "tokencamp/auto",
+    ] {
+        assert!(text.contains(id), "board must list {id}: {text}");
+    }
+    assert!(
+        !text.contains("v4.1-flash"),
+        "Kimi must not map v4.1-flash: {text}"
+    );
+
+    let env = TestEnv::new();
+    env.login("https://example.test", KEY);
+    let output = run(&env, &["doctor", "--harness", "claude"]);
+
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("3 mapped model(s)"), "board: {text}");
+    assert!(
+        !text.contains("v4.1-flash"),
+        "Claude must not map v4.1-flash: {text}"
+    );
+}
+
+#[test]
 fn an_incomplete_or_disabled_static_mapping_fails() {
     let env = TestEnv::new();
     env.login("https://example.test", KEY);

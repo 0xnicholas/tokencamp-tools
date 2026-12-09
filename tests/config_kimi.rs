@@ -996,6 +996,55 @@ fn an_invalid_model_exits_2_and_lists_the_five_aliases() {
 }
 
 #[test]
+fn the_v4_1_flash_model_is_not_exposed_on_kimi() {
+    let env = TestEnv::new();
+    let server = all_model_server();
+    env.login(&server.url(""), KEY);
+    let kimi = env.fake_harness("kimi", "2.1.1");
+
+    for model in [
+        "deepseek/deepseek-v4.1-flash",
+        "tokencamp/deepseek-v4.1-flash",
+        "deepseek-v4.1-flash",
+    ] {
+        let output = run(&env, &["kimi", "--model", model]);
+
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "model {model}: stderr: {}",
+            stderr(&output)
+        );
+        let message = stderr(&output);
+        assert!(message.contains("[usage]"), "model {model}: {message}");
+        let hint = message
+            .lines()
+            .find(|line| line.contains("use one of:"))
+            .expect("a hint listing the exposed aliases");
+        assert!(
+            !hint.contains("v4.1-flash"),
+            "model {model} must not be offered back on Kimi: {message}"
+        );
+        for available in [
+            "tokencamp/glm-5.3",
+            "tokencamp/deepseek-v4-pro",
+            "tokencamp/glm-5.3-flash",
+            "tokencamp/kimi-k2.7-code",
+            "tokencamp/auto",
+        ] {
+            assert!(
+                message.contains(available),
+                "model {model} hint must still list the five Kimi aliases: {message}"
+            );
+        }
+    }
+
+    assert!(!kimi.ran());
+    assert!(!config_path(&env).exists());
+    assert!(server.requests().is_empty());
+}
+
+#[test]
 fn tokencamp_model_overrides_the_launch_and_an_empty_value_is_ignored() {
     let env = TestEnv::new();
     let server = all_model_server();

@@ -6,6 +6,7 @@ pub const SONNET_MODEL: &str = "zhipu/glm-5.3";
 pub const HAIKU_MODEL: &str = "zhipu/glm-5.3-flash";
 pub const FABLE_MODEL: &str = "deepseek/deepseek-v4-pro";
 pub const KIMI_MODEL: &str = "kimi/kimi-k2.7-code";
+pub const DEEPSEEK_FLASH_MODEL: &str = "deepseek/deepseek-v4.1-flash";
 
 pub const CLAUDE_SLOTS: [&str; 4] = [OPUS_MODEL, SONNET_MODEL, HAIKU_MODEL, FABLE_MODEL];
 
@@ -29,7 +30,7 @@ pub struct CatalogModel {
     pub max_output: u64,
 }
 
-pub const EXPOSED_MODELS: [CatalogModel; 5] = [
+pub const EXPOSED_MODELS: [CatalogModel; 6] = [
     CatalogModel {
         id: DEFAULT_MAIN_MODEL,
         context_window: GLM_CONTEXT_TOKENS,
@@ -54,6 +55,11 @@ pub const EXPOSED_MODELS: [CatalogModel; 5] = [
         id: "tokencamp/auto",
         context_window: AUTO_CONTEXT_TOKENS,
         max_output: AUTO_MAX_OUTPUT_TOKENS,
+    },
+    CatalogModel {
+        id: DEEPSEEK_FLASH_MODEL,
+        context_window: GLM_CONTEXT_TOKENS,
+        max_output: GLM_MAX_OUTPUT_TOKENS,
     },
 ];
 
@@ -117,4 +123,62 @@ pub fn claude_model_ids(main_model: &str) -> Vec<String> {
         }
     }
     ids
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_catalog_exposes_six_models_in_curated_order() {
+        let ids: Vec<&str> = EXPOSED_MODELS.iter().map(|model| model.id).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "zhipu/glm-5.3",
+                "deepseek/deepseek-v4-pro",
+                "zhipu/glm-5.3-flash",
+                "kimi/kimi-k2.7-code",
+                "tokencamp/auto",
+                "deepseek/deepseek-v4.1-flash",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_v4_1_flash_entry_carries_the_curated_context_and_max_output() {
+        let model =
+            catalog_model("deepseek/deepseek-v4.1-flash").expect("v4.1-flash is in the catalog");
+        assert_eq!(model.context_window, 1_048_576);
+        assert_eq!(model.max_output, 32_768);
+    }
+
+    #[test]
+    fn claude_slots_and_selectable_models_do_not_change_with_the_catalog_growth() {
+        assert_eq!(
+            CLAUDE_SLOTS,
+            [
+                "deepseek/deepseek-v4-pro",
+                "zhipu/glm-5.3",
+                "zhipu/glm-5.3-flash",
+                "deepseek/deepseek-v4-pro",
+            ]
+        );
+        assert_eq!(
+            CLAUDE_SELECTABLE_MODELS,
+            [
+                "zhipu/glm-5.3",
+                "deepseek/deepseek-v4-pro",
+                "zhipu/glm-5.3-flash",
+                "kimi/kimi-k2.7-code",
+            ]
+        );
+        for id in CLAUDE_SLOTS.iter().chain(CLAUDE_SELECTABLE_MODELS.iter()) {
+            assert_ne!(
+                *id, "deepseek/deepseek-v4.1-flash",
+                "v4.1-flash must not enter the Claude mapping"
+            );
+        }
+        assert!(resolve_claude_model(Some("deepseek/deepseek-v4.1-flash")).is_err());
+    }
 }

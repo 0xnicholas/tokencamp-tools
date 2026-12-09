@@ -190,6 +190,7 @@ fn network_checks_are_free_and_report_reachability_auth_and_models() {
         "zhipu/glm-5.3-flash",
         "kimi/kimi-k2.7-code",
         "tokencamp/auto",
+        "deepseek/deepseek-v4.1-flash",
     ] {
         assert!(
             requests
@@ -681,6 +682,35 @@ fn online_model_checks_fail_on_missing_or_unverified_models() {
     assert_eq!(
         check_status(&report, "harness.kimi.models"),
         "fail",
+        "{report}"
+    );
+
+    let env = TestEnv::new();
+    let server = MockServer::start_routes(vec![
+        ("/v1/models", reachable_ok()),
+        ("/v1/generation/*", auth_ok()),
+        (
+            "/v1/models/deepseek/deepseek-v4.1-flash",
+            MockResponse::json(404, r#"{"error":{"code":"not_found"}}"#),
+        ),
+        ("/v1/models/*", model_ok()),
+    ]);
+    env.login(&server.url(""), KEY);
+
+    let output = run(&env, &["doctor", "--network", "--json"]);
+
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let report = json(&output);
+    assert_eq!(
+        check_status(&report, "harness.pi.models"),
+        "fail",
+        "a 404 on the sixth Pi model must fail the check: {report}"
+    );
+    assert!(
+        check(&report, "harness.pi.models")["message"]
+            .as_str()
+            .expect("message")
+            .contains("deepseek/deepseek-v4.1-flash"),
         "{report}"
     );
 }

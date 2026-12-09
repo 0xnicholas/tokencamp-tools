@@ -27,20 +27,22 @@ pub const MIN_VERSION: &str = "1.4.0";
 const MODELS_SCHEMA: &str = "https://pi.dev/schemas/models.schema.json";
 const API_KEY_REFERENCE: &str = "$TOKENCAMP_API_KEY";
 
-const MODEL_NAMES: [(&str, &str); 5] = [
+const MODEL_NAMES: [(&str, &str); 6] = [
     (models::DEFAULT_MAIN_MODEL, "GLM 5.3"),
     (models::OPUS_MODEL, "DeepSeek V4 Pro"),
     (models::HAIKU_MODEL, "GLM 5.3 Flash"),
     (models::KIMI_MODEL, "Kimi K2.7 Code"),
     ("tokencamp/auto", "Tokencamp Auto"),
+    (models::DEEPSEEK_FLASH_MODEL, "DeepSeek V4.1 Flash"),
 ];
 
-const MODEL_ALIASES: [(&str, &str); 5] = [
+const MODEL_ALIASES: [(&str, &str); 6] = [
     ("glm-5.3", models::DEFAULT_MAIN_MODEL),
     ("deepseek-v4-pro", models::OPUS_MODEL),
     ("glm-5.3-flash", models::HAIKU_MODEL),
     ("kimi-k2.7-code", models::KIMI_MODEL),
     ("auto", "tokencamp/auto"),
+    ("deepseek-v4.1-flash", models::DEEPSEEK_FLASH_MODEL),
 ];
 
 #[derive(Debug, Clone)]
@@ -270,11 +272,11 @@ fn compat_value() -> CstInputValue {
 fn model_fields(id: &str) -> Vec<(String, CstInputValue)> {
     let catalog = models::catalog_model(id).expect("every exposed model is in the catalog");
     let mut input = vec![CstInputValue::from("text")];
-    if id == models::HAIKU_MODEL {
+    if id == models::HAIKU_MODEL || id == models::DEEPSEEK_FLASH_MODEL {
         input.push(CstInputValue::from("image"));
     }
 
-    vec![
+    let mut fields = vec![
         ("id".to_string(), CstInputValue::from(id)),
         ("name".to_string(), CstInputValue::from(model_name(id))),
         ("input".to_string(), CstInputValue::Array(input)),
@@ -286,8 +288,20 @@ fn model_fields(id: &str) -> Vec<(String, CstInputValue)> {
             "maxTokens".to_string(),
             CstInputValue::Number(catalog.max_output.to_string()),
         ),
-        ("compat".to_string(), compat_value()),
-    ]
+    ];
+    // The tokencamp gateway does not round-trip reasoning_content, so the
+    // v4.1-flash tool loop must run thinking-disabled on Pi.
+    if id == models::DEEPSEEK_FLASH_MODEL {
+        fields.push((
+            "samplingParams".to_string(),
+            CstInputValue::Object(vec![(
+                "thinking".to_string(),
+                CstInputValue::Object(vec![("type".to_string(), CstInputValue::from("disabled"))]),
+            )]),
+        ));
+    }
+    fields.push(("compat".to_string(), compat_value()));
+    fields
 }
 
 fn model_value(id: &str) -> CstInputValue {
