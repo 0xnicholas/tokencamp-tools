@@ -1,7 +1,7 @@
 # tcamp
 
 `tcamp` 是 tokencamp-tools Toolkit 中的第一件 Tool：一个单二进制 CLI，按
-Harness 把它配置到 tokencamp，然后 Launch 它。v0.1 支持 Claude Code、Pi
+Harness 把它配置到 tokencamp，然后 Launch 它。v0.2 支持 Claude Code、Pi
 和 Kimi Code。
 
 [English](./README.md) | 简体中文
@@ -24,13 +24,13 @@ CLI 输出保持英文。设计见 [SPEC.md](./SPEC.md)，术语见
 curl -fsSL https://github.com/0xnicholas/tokencamp-tools/releases/latest/download/install.sh | sh
 ```
 
-用 `TCAMP_VERSION` 锁定 v0.1.0：
+用 `TCAMP_VERSION` 锁定 v0.2.0：
 
 ```sh
-curl -fsSL https://github.com/0xnicholas/tokencamp-tools/releases/latest/download/install.sh | TCAMP_VERSION=v0.1.0 sh
+curl -fsSL https://github.com/0xnicholas/tokencamp-tools/releases/latest/download/install.sh | TCAMP_VERSION=v0.2.0 sh
 ```
 
-v0.1 发布不签名、不公证。没有 updater；升级时重新运行安装器。
+v0.2 发布不签名、不公证。没有 updater；升级时重新运行安装器。
 
 安装详情见 [Install](https://docs.tokencamp.com/tools/tcamp)。
 

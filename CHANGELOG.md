@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-09
+
+### Added
+
+- Pi exposes `deepseek/deepseek-v4.1-flash` from the shared catalog as
+  `DeepSeek V4.1 Flash` (alias `deepseek-v4.1-flash`, context 1,048,576,
+  curated max output 32,768), growing Pi's exposed models from five to six;
+  updates to an existing `models.json` are append-only and leave the order,
+  comments, trailing commas, key order, and whitespace of existing entries
+  byte-identical (#55).
+- The Pi entry for `deepseek-v4.1-flash` sets model-level `samplingParams`
+  to `{"thinking":{"type":"disabled"}}` because the tokencamp API does not
+  round-trip `reasoning_content`, so the Pi tool loop runs thinking-disabled
+  for this model (#55).
+
+### Changed
+
+- `README.md` and `README.zh-CN.md` now link to the docs site as the sole
+  authority and repeat only the install, quickstart, Config target, and
+  security facts; troubleshooting, limitations, and uninstall moved to docs.
+
 ### Fixed
 
 - The stalled-model-check budget test no longer flakily fails when the whole
@@ -20,12 +41,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   path (including the wait-timeout panic path), so failing runs can no
   longer leak orphaned `tcamp`/harness processes or hang the reader thread
   (#49).
-
-### Changed
-
-- `README.md` and `README.zh-CN.md` now link to the docs site as the sole
-  authority and repeat only the install, quickstart, Config target, and
-  security facts; troubleshooting, limitations, and uninstall moved to docs.
 
 ## [0.1.0] - 2026-11-07
 
@@ -50,5 +65,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pinned `jsonc-parser` to `0.26` so the crate keeps the Rust 1.85 MSRV;
   Pi's JSONC comment, trailing-comma, and key-order preservation is unchanged.
 
-[Unreleased]: https://github.com/0xnicholas/tokencamp-tools/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/0xnicholas/tokencamp-tools/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/0xnicholas/tokencamp-tools/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/0xnicholas/tokencamp-tools/releases/tag/v0.1.0
