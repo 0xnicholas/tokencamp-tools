@@ -50,6 +50,15 @@ impl Harness {
         matches!(self, Self::Dsh)
     }
 
+    /// The harness id as shown to users, carrying the experimental marker.
+    pub fn label(self) -> String {
+        if self.experimental() {
+            format!("{} (experimental)", self.id())
+        } else {
+            self.id().to_string()
+        }
+    }
+
     pub fn from_id(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|harness| harness.id() == id)
     }

@@ -387,7 +387,7 @@ fn a_version_outside_the_whitelist_warns_and_still_launches() {
 }
 
 #[test]
-fn a_garbage_dsh_version_continues_silently() {
+fn a_garbage_dsh_version_warns_and_still_launches() {
     let env = TestEnv::new();
     env.create_web_profile();
     let server = model_server();
@@ -398,10 +398,12 @@ fn a_garbage_dsh_version_continues_silently() {
 
     let output = run(&env, &["dsh"]);
     assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let err = stderr(&output);
     assert!(
-        !stderr(&output).contains("harness_version"),
-        "unparseable versions continue without a warning: {}",
-        stderr(&output)
+        err.contains(
+            "warning: dsh totally-garbage is not a verified version (0.2.2-rc.1); the launch will continue [harness_version]"
+        ),
+        "the whole-string whitelist flags any non-empty output: {err}"
     );
     assert!(dsh.ran(), "the launch proceeds");
 }

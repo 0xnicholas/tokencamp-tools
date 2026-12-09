@@ -746,7 +746,7 @@ fn inspect_dsh(manifest: &Result<Manifest, TcampError>) -> (HarnessView, Vec<Che
     let configured = probe.entry.is_some();
     let (binary_check, installed) = inspect_dsh_binary();
     let node_check = inspect_dsh_node(configured);
-    let target = (configured || probe.entry.is_some())
+    let target = configured
         .then(|| {
             probe
                 .resolved
@@ -779,27 +779,33 @@ fn inspect_dsh_binary() -> (Check, Option<String>) {
         );
     };
 
-    let output = match Command::new(&binary).arg("--version").output() {
-        Ok(output) if output.status.success() => output,
-        Ok(_) | Err(_) => {
-            return (
-                Check::new(
-                    id,
-                    "harness",
-                    Some(dsh::HARNESS_ID),
-                    Status::Fail,
-                    "dsh --version failed or could not be parsed",
-                )
-                .with_hint("reinstall the harness and re-run `tcamp doctor`")
-                .with_code("harness_version_failed"),
-                None,
-            );
-        }
-    };
-
-    let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if version.is_empty() {
-        return (
+    match dsh::probe_version(&binary) {
+        dsh::VersionProbe::Verified(version) => (
+            Check::new(
+                id,
+                "harness",
+                Some(dsh::HARNESS_ID),
+                Status::Pass,
+                version.clone(),
+            ),
+            Some(version),
+        ),
+        dsh::VersionProbe::Unverified(version) => (
+            Check::new(
+                id,
+                "harness",
+                Some(dsh::HARNESS_ID),
+                Status::Warn,
+                format!(
+                    "dsh {version} is not a verified version ({})",
+                    dsh::verified_list()
+                ),
+            )
+            .with_hint("use a verified dsh version; the launch still continues")
+            .with_code("harness_version"),
+            Some(version),
+        ),
+        dsh::VersionProbe::Unavailable => (
             Check::new(
                 id,
                 "harness",
@@ -810,32 +816,8 @@ fn inspect_dsh_binary() -> (Check, Option<String>) {
             .with_hint("reinstall the harness and re-run `tcamp doctor`")
             .with_code("harness_version_failed"),
             None,
-        );
+        ),
     }
-
-    let check = if dsh::VERIFIED_VERSIONS.contains(&version.as_str()) {
-        Check::new(
-            id,
-            "harness",
-            Some(dsh::HARNESS_ID),
-            Status::Pass,
-            version.clone(),
-        )
-    } else {
-        Check::new(
-            id,
-            "harness",
-            Some(dsh::HARNESS_ID),
-            Status::Warn,
-            format!(
-                "dsh {version} is not a verified version ({})",
-                dsh::verified_list()
-            ),
-        )
-        .with_hint("use a verified dsh version; the launch still continues")
-        .with_code("harness_version")
-    };
-    (check, Some(version))
 }
 
 fn inspect_dsh_node(configured: bool) -> Check {
@@ -845,8 +827,27 @@ fn inspect_dsh_node(configured: bool) -> Check {
     } else {
         Status::Warn
     };
-    let Some(binary) = harness::launch::binary_on_path("node") else {
-        return Check::new(
+    let check = |status: Status, message: String| {
+        Check::new(id, "harness", Some(dsh::HARNESS_ID), status, message).with_hint(dsh::NODE_HINT)
+    };
+    match dsh::probe_node() {
+        dsh::NodeProbe::Ok(version) => {
+            Check::new(id, "harness", Some(dsh::HARNESS_ID), Status::Pass, version)
+        }
+        dsh::NodeProbe::Below(version) => check(
+            severity,
+            format!(
+                "node {version} is below the required {}",
+                dsh::NODE_FLOOR_LABEL
+            ),
+        )
+        .with_code("node_version"),
+        dsh::NodeProbe::Unusable(raw) => check(
+            severity,
+            format!("node {raw} is below the required {}", dsh::NODE_FLOOR_LABEL),
+        )
+        .with_code("node_version"),
+        dsh::NodeProbe::Missing => Check::new(
             id,
             "harness",
             Some(dsh::HARNESS_ID),
@@ -854,53 +855,7 @@ fn inspect_dsh_node(configured: bool) -> Check {
             "node is not on PATH",
         )
         .with_hint(dsh::NODE_HINT)
-        .with_code("node_not_found");
-    };
-
-    let output = Command::new(&binary).arg("--version").output();
-    let floor =
-        harness::launch::parse_version(dsh::NODE_FLOOR_LABEL).expect("the Node floor is valid");
-    let raw = output
-        .as_ref()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
-        .unwrap_or_default();
-    let found = if raw.is_empty() {
-        None
-    } else {
-        harness::launch::parse_version(&raw)
-    };
-    match found {
-        Some(version) if version >= floor => Check::new(
-            id,
-            "harness",
-            Some(dsh::HARNESS_ID),
-            Status::Pass,
-            harness::launch::render_version(version),
-        ),
-        Some(version) => Check::new(
-            id,
-            "harness",
-            Some(dsh::HARNESS_ID),
-            severity,
-            format!(
-                "node {} is below the required {}",
-                harness::launch::render_version(version),
-                dsh::NODE_FLOOR_LABEL
-            ),
-        )
-        .with_hint(dsh::NODE_HINT)
-        .with_code("node_version"),
-        None => Check::new(
-            id,
-            "harness",
-            Some(dsh::HARNESS_ID),
-            severity,
-            format!("node {raw} is below the required {}", dsh::NODE_FLOOR_LABEL),
-        )
-        .with_hint(dsh::NODE_HINT)
-        .with_code("node_version"),
+        .with_code("node_not_found"),
     }
 }
 
@@ -2067,11 +2022,7 @@ fn write_board<W: Write>(
     }
     writeln!(writer, "Harnesses")?;
     for harness in selected {
-        if harness.experimental() {
-            writeln!(writer, "  {} (experimental)", harness.id())?;
-        } else {
-            writeln!(writer, "  {}", harness.id())?;
-        }
+        writeln!(writer, "  {}", harness.label())?;
         let prefix = format!("harness.{}.", harness.id());
         for check in report
             .checks

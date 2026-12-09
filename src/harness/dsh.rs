@@ -161,73 +161,119 @@ fn latest_verified() -> &'static str {
     VERIFIED_VERSIONS.last().copied().unwrap_or(MIN_VERSION)
 }
 
-/// The first `node` on PATH must exist and be at or above the floor; dsh
-/// itself does not check Node and silently no-ops below it.
-pub fn check_node() -> Result<(), TcampError> {
-    let Some(binary) = launch::binary_on_path("node") else {
-        return Err(TcampError::harness_not_found(
-            "node is required to run dsh but was not found on PATH",
-            NODE_HINT,
-        ));
-    };
+/// The outcome of probing `node --version` on PATH; the launch gate and the
+/// doctor check render it with their own severities.
+pub enum NodeProbe {
+    Missing,
+    /// `node --version` failed, exited non-zero, or printed no version.
+    Unusable(String),
+    Below(String),
+    Ok(String),
+}
 
-    let output = Command::new(&binary).arg("--version").output().map_err(|_| {
-        TcampError::harness_not_found(
-            format!("node {NODE_FLOOR_LABEL} or newer is required to run dsh (found an unreadable `node --version`)"),
-            NODE_HINT,
-        )
-    })?;
-    let text = String::from_utf8_lossy(&output.stdout);
-    let floor = launch::parse_version(NODE_FLOOR_LABEL).expect("the Node floor is valid semver");
-    let found = if output.status.success() {
-        launch::parse_version(&text)
-    } else {
-        None
+pub fn probe_node() -> NodeProbe {
+    let Some(binary) = launch::binary_on_path("node") else {
+        return NodeProbe::Missing;
     };
-    match found {
-        Some(version) if version >= floor => Ok(()),
-        Some(version) => Err(TcampError::harness_not_found(
-            format!(
-                "node {NODE_FLOOR_LABEL} or newer is required to run dsh (found {})",
-                launch::render_version(version)
-            ),
-            NODE_HINT,
-        )),
-        None => Err(TcampError::harness_not_found(
-            format!(
-                "node {NODE_FLOOR_LABEL} or newer is required to run dsh (found {})",
-                text.trim()
-            ),
-            NODE_HINT,
-        )),
+    let floor = launch::parse_version(NODE_FLOOR_LABEL).expect("the Node floor is valid semver");
+    let output = match Command::new(&binary).arg("--version").output() {
+        Ok(output) if output.status.success() => output,
+        _ => return NodeProbe::Unusable(String::new()),
+    };
+    let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    match launch::parse_version(&raw) {
+        Some(version) if version >= floor => NodeProbe::Ok(launch::render_version(version)),
+        Some(version) => NodeProbe::Below(launch::render_version(version)),
+        None => NodeProbe::Unusable(raw),
     }
 }
 
-/// Whole-string whitelist warning; a failed or unparseable `--version`
-/// continues silently.
+/// The first `node` on PATH must exist and be at or above the floor; dsh
+/// itself does not check Node and silently no-ops below it.
+pub fn check_node() -> Result<(), TcampError> {
+    let below = |found: &str| {
+        TcampError::harness_not_found(
+            format!("node {NODE_FLOOR_LABEL} or newer is required to run dsh (found {found})"),
+            NODE_HINT,
+        )
+    };
+    match probe_node() {
+        NodeProbe::Ok(_) => Ok(()),
+        NodeProbe::Missing => Err(TcampError::harness_not_found(
+            "node is required to run dsh but was not found on PATH",
+            NODE_HINT,
+        )),
+        NodeProbe::Below(found) => Err(below(&found)),
+        NodeProbe::Unusable(found) => Err(below(&found)),
+    }
+}
+
+/// The outcome of probing `dsh --version`; the whitelist comparison is the
+/// whole trimmed stdout string, so any non-empty output is judged against it.
+pub enum VersionProbe {
+    /// The probe could not run, exited non-zero, or printed nothing.
+    Unavailable,
+    Verified(String),
+    Unverified(String),
+}
+
+pub fn probe_version(binary: &Path) -> VersionProbe {
+    let output = match Command::new(binary).arg("--version").output() {
+        Ok(output) if output.status.success() => output,
+        _ => return VersionProbe::Unavailable,
+    };
+    let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if version.is_empty() {
+        return VersionProbe::Unavailable;
+    }
+    if VERIFIED_VERSIONS.contains(&version.as_str()) {
+        VersionProbe::Verified(version)
+    } else {
+        VersionProbe::Unverified(version)
+    }
+}
+
+/// Whole-string whitelist warning; an unavailable version continues silently.
 pub fn version_warning(binary: &Path) -> Option<Warning> {
-    let output = Command::new(binary).arg("--version").output().ok()?;
-    if !output.status.success() {
-        return None;
+    match probe_version(binary) {
+        VersionProbe::Verified(_) | VersionProbe::Unavailable => None,
+        VersionProbe::Unverified(version) => Some(Warning::new(
+            "harness_version",
+            format!(
+                "dsh {version} is not a verified version ({}); the launch will continue",
+                verified_list()
+            ),
+        )),
     }
-    let text = String::from_utf8_lossy(&output.stdout);
-    launch::parse_version(&text)?;
-    let version = text.trim();
-    if VERIFIED_VERSIONS.contains(&version) {
-        return None;
-    }
-    Some(Warning::new(
-        "harness_version",
-        format!(
-            "dsh {version} is not a verified version ({}); the launch will continue",
-            verified_list()
-        ),
-    ))
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct Ownership {
     pub adopted: bool,
+}
+
+/// Whether tcamp owns the patch through the manifest's provider entry.
+fn owned_entry(entry: Option<&ManifestEntry>) -> bool {
+    entry
+        .and_then(|entry| entry.provider_entry.as_deref())
+        .is_some_and(|provider| provider == PROVIDER_ID)
+}
+
+/// Decode non-blank patch bytes; blank or missing files read as `None`.
+fn decode_patch<'a>(
+    contents: Option<&'a [u8]>,
+    path: &Path,
+) -> Result<Option<&'a str>, TcampError> {
+    let Some(contents) = contents else {
+        return Ok(None);
+    };
+    if contents.iter().all(u8::is_ascii_whitespace) {
+        return Ok(None);
+    }
+    let text = std::str::from_utf8(contents).map_err(|error| {
+        crate::config::fs::unreadable(path, format!("the file is not valid UTF-8 ({error})"))
+    })?;
+    Ok(Some(text))
 }
 
 /// Ownership preflight for an existing harness profile: the patch must parse,
@@ -242,22 +288,11 @@ pub fn check_ownership(
     if !paths.profile.is_dir() {
         return Ok(Ownership { adopted: false });
     }
-    if let Some(contents) = patch_contents {
-        if !contents.iter().all(u8::is_ascii_whitespace) {
-            let text = std::str::from_utf8(contents).map_err(|error| {
-                crate::config::fs::unreadable(
-                    &paths.patch,
-                    format!("the file is not valid UTF-8 ({error})"),
-                )
-            })?;
-            load_patch(text, &paths.patch)?;
-        }
+    if let Some(text) = decode_patch(patch_contents, &paths.patch)? {
+        load_patch(text, &paths.patch)?;
     }
 
-    let owned = entry
-        .and_then(|entry| entry.provider_entry.as_deref())
-        .is_some_and(|provider| provider == PROVIDER_ID);
-    if owned {
+    if owned_entry(entry) {
         return Ok(Ownership { adopted: false });
     }
     if !force {
@@ -357,20 +392,12 @@ pub fn inspect_status(
     path: &Path,
     entry: Option<&ManifestEntry>,
 ) -> Result<crate::harness::StatusSnapshot, TcampError> {
-    let Some(contents) = existing else {
+    let Some(text) = decode_patch(existing, path)? else {
         return Ok(crate::harness::StatusSnapshot::default());
     };
-    if contents.iter().all(u8::is_ascii_whitespace) {
-        return Ok(crate::harness::StatusSnapshot::default());
-    }
-    let text = std::str::from_utf8(contents).map_err(|error| {
-        crate::config::fs::unreadable(path, format!("the file is not valid UTF-8 ({error})"))
-    })?;
     load_patch(text, path)?;
 
-    let owned = entry
-        .and_then(|entry| entry.provider_entry.as_deref())
-        .is_some_and(|provider| provider == PROVIDER_ID);
+    let owned = owned_entry(entry);
     Ok(crate::harness::StatusSnapshot {
         configured: owned,
         conflict: !owned,
@@ -427,15 +454,9 @@ pub fn merge_patch(
     base_url: &str,
     model: &str,
 ) -> Result<Vec<u8>, TcampError> {
-    let Some(contents) = existing else {
+    let Some(text) = decode_patch(existing, path)? else {
         return Ok(new_patch(base_url, model).into_bytes());
     };
-    if contents.iter().all(u8::is_ascii_whitespace) {
-        return Ok(new_patch(base_url, model).into_bytes());
-    }
-    let text = std::str::from_utf8(contents).map_err(|error| {
-        crate::config::fs::unreadable(path, format!("the file is not valid UTF-8 ({error})"))
-    })?;
     let parsed = load_patch(text, path)?;
     // An empty patch list (`[]`, dsh's template output) has nothing to
     // preserve: the entries become the whole document.
@@ -518,8 +539,9 @@ fn is_top_level_item(line: &str) -> bool {
 }
 
 /// `- id: <x>` with `id` as the item's first key; quotes on the value are
-/// tolerated. Anything else is an unexpected layout left to the follow-up
-/// ticket's reformat path.
+/// tolerated. The spec's writer rule is "append when not found", so an entry
+/// whose first key is not `id` is not located here and gains a duplicate
+/// until the follow-up ticket's reformat path handles such layouts.
 fn first_key_id(line: &str) -> Option<&str> {
     let rest = line.strip_prefix('-')?.trim_start();
     let value = rest.strip_prefix("id:")?;
@@ -622,4 +644,104 @@ fn new_patch(base_url: &str, model: &str) -> String {
     let mut text = lines.join("\n");
     text.push('\n');
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BASE: &str = "https://api.tokencamp.com";
+
+    #[test]
+    fn an_empty_patch_becomes_the_whole_document() {
+        let merged = merge_patch(
+            Some(b"[]\n"),
+            Path::new("cordis.patch.yml"),
+            BASE,
+            DEFAULT_MODEL,
+        )
+        .expect("merge succeeds");
+        let text = String::from_utf8(merged).expect("UTF-8");
+        assert!(text.starts_with("- id: llm-pi-ai\n"), "text: {text}");
+        assert!(text.ends_with("    model: deepseek/deepseek-v4.1-flash\n"));
+    }
+
+    #[test]
+    fn a_patch_without_a_trailing_newline_stays_well_formed() {
+        let merged = merge_patch(
+            Some(b"- id: other\n  config:\n    keep: true"),
+            Path::new("cordis.patch.yml"),
+            BASE,
+            DEFAULT_MODEL,
+        )
+        .expect("merge succeeds");
+        let text = String::from_utf8(merged).expect("UTF-8");
+        assert!(
+            text.contains("- id: other\n  config:\n    keep: true\n- id: llm-pi-ai\n"),
+            "the appended entry starts on its own line: {text}"
+        );
+        assert!(text.ends_with('\n'));
+    }
+
+    #[test]
+    fn replacing_entries_keeps_inter_entry_comments_and_is_idempotent() {
+        let original = "- id: llm-pi-ai\n  config:\n    stale: true\n# user comment\n- id: mine\n  config: {}\n- id: agent-default-model\n  config:\n    provider: tokencamp\n    model: zhipu/glm-5.3";
+        let merged = merge_patch(
+            Some(original.as_bytes()),
+            Path::new("p"),
+            BASE,
+            DEFAULT_MODEL,
+        )
+        .expect("merge succeeds");
+        let text = String::from_utf8(merged).expect("UTF-8");
+        assert!(text.contains("# user comment\n"), "text: {text}");
+        assert!(text.contains("- id: mine\n"), "text: {text}");
+        assert!(
+            text.ends_with("    model: deepseek/deepseek-v4.1-flash"),
+            "a missing trailing newline is preserved: {text:?}"
+        );
+
+        let rerun = merge_patch(Some(text.as_bytes()), Path::new("p"), BASE, DEFAULT_MODEL)
+            .expect("second merge succeeds");
+        assert_eq!(
+            String::from_utf8(rerun).expect("UTF-8"),
+            text,
+            "the second run is byte-identical"
+        );
+    }
+
+    #[test]
+    fn the_whitelist_compares_the_whole_version_string() {
+        let verified = VERIFIED_VERSIONS[0];
+        let script = format!("#!/bin/sh\nprintf '%s\\n' '{verified}'\n");
+        let path = std::env::temp_dir().join(format!("tcamp-dsh-test-{}", std::process::id()));
+        std::fs::write(&path, script).expect("write fake dsh");
+        make_executable(&path);
+        assert!(version_warning(&path).is_none(), "verified versions pass");
+
+        std::fs::write(&path, "#!/bin/sh\nprintf '%s\\n' 0.2.2-rc.9\n").expect("rewrite fake dsh");
+        let warning = version_warning(&path).expect("unverified versions warn");
+        assert_eq!(warning.code, "harness_version");
+        assert!(warning.message.contains("0.2.2-rc.9"));
+
+        std::fs::write(&path, "#!/bin/sh\nprintf '%s\\n' nonsense\n").expect("rewrite fake dsh");
+        let warning = version_warning(&path).expect("garbage is outside the whitelist");
+        assert!(warning.message.contains("dsh nonsense"));
+
+        std::fs::write(&path, "#!/bin/sh\nprintf ''\n").expect("rewrite fake dsh");
+        assert!(
+            version_warning(&path).is_none(),
+            "empty output stays silent"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(unix)]
+    fn make_executable(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut permissions = std::fs::metadata(path).expect("metadata").permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(path, permissions).expect("make executable");
+    }
 }

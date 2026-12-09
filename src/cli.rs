@@ -302,16 +302,7 @@ fn print_bare_help() {
     if detected.is_empty() {
         let _ = writeln!(stdout, "Detected harnesses: none");
     } else {
-        let names: Vec<String> = detected
-            .iter()
-            .map(|harness| {
-                if harness.experimental() {
-                    format!("{} (experimental)", harness.id())
-                } else {
-                    harness.id().to_string()
-                }
-            })
-            .collect();
+        let names: Vec<String> = detected.iter().map(|harness| harness.label()).collect();
         let _ = writeln!(stdout, "Detected harnesses: {}", names.join(", "));
     }
 }
@@ -719,7 +710,7 @@ trait ConfigureFlow {
     /// Launch-only gates that must run before any subprocess or write:
     /// binary presence by default; dsh adds its Node floor and verified-
     /// version whitelist here.
-    fn launch_gates(&self, _warnings: &mut Vec<Warning>) -> Result<(), TcampError> {
+    fn launch_gates(&mut self, _warnings: &mut Vec<Warning>) -> Result<(), TcampError> {
         harness::launch::require_binary(self.harness())?;
         Ok(())
     }
@@ -1197,6 +1188,7 @@ impl ConfigureFlow for KimiFlow {
 struct DshFlow {
     paths: Option<dsh::Paths>,
     selection: Option<dsh::ModelSelection>,
+    binary: Option<PathBuf>,
 }
 
 impl ConfigureFlow for DshFlow {
@@ -1232,13 +1224,14 @@ impl ConfigureFlow for DshFlow {
         "pass a different model with `--model`, or upgrade tcamp when the curated catalog changes"
     }
 
-    fn launch_gates(&self, warnings: &mut Vec<Warning>) -> Result<(), TcampError> {
+    fn launch_gates(&mut self, warnings: &mut Vec<Warning>) -> Result<(), TcampError> {
         let paths = self.paths.as_ref().expect("paths resolved");
         let binary = dsh::require_binary(paths)?;
         dsh::check_node()?;
         if let Some(warning) = dsh::version_warning(&binary) {
             warnings.push(warning);
         }
+        self.binary = Some(binary);
         Ok(())
     }
 
@@ -1297,29 +1290,24 @@ impl ConfigureFlow for DshFlow {
         &mut self,
         _warnings: &mut Vec<Warning>,
     ) -> Result<Option<PathBuf>, TcampError> {
-        // The launch gates already ran dsh/Node/version checks; the binary is
-        // resolved again inside `launch`.
-        Ok(None)
+        // The launch gates already resolved the binary and ran the dsh /
+        // Node / version checks.
+        Ok(self.binary.clone())
     }
 
     fn launch(
         &self,
-        _launch_binary: Option<&std::path::Path>,
+        launch_binary: Option<&std::path::Path>,
         args: &HarnessArgs,
         connection: &ConnectionContext,
     ) -> Result<(), TcampError> {
-        let binary = harness::launch::binary_on_path(dsh::HARNESS_ID).ok_or_else(|| {
-            TcampError::harness_not_found(
-                "dsh is not installed or not on PATH",
-                "re-run `tcamp dsh` after installing dsh",
-            )
-        })?;
+        let binary = launch_binary.expect("the launch binary was resolved");
         let api_key = credentials::require_launch_key(&connection.base_url)?;
         eprintln!("{}", dsh::experimental_note());
         eprintln!("Launching dsh ...");
         let argv = dsh::launch_args(&args.harness_args);
         let environment = dsh::launch_environment(&api_key);
-        harness::launch::exec(Harness::Dsh, &binary, &argv, &environment)
+        harness::launch::exec(Harness::Dsh, binary, &argv, &environment)
     }
 }
 
