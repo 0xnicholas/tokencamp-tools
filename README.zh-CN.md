@@ -1,8 +1,8 @@
 # tcamp
 
 `tcamp` 是 tokencamp-tools Toolkit 中的第一件 Tool：一个单二进制 CLI，按
-Harness 把它配置到 tokencamp，然后 Launch 它。v0.2 支持 Claude Code、Pi
-和 Kimi Code。
+Harness 把它配置到 tokencamp，然后 Launch 它。
+v0.3 支持 Claude Code、Pi、Kimi Code 和 DeepSeek Harness（experimental）。
 
 [English](./README.md) | 简体中文
 
@@ -24,13 +24,13 @@ CLI 输出保持英文。设计见 [SPEC.md](./SPEC.md)，术语见
 curl -fsSL https://github.com/0xnicholas/tokencamp-tools/releases/latest/download/install.sh | sh
 ```
 
-用 `TCAMP_VERSION` 锁定 v0.2.0：
+用 `TCAMP_VERSION` 锁定 v0.3.0：
 
 ```sh
-curl -fsSL https://github.com/0xnicholas/tokencamp-tools/releases/latest/download/install.sh | TCAMP_VERSION=v0.2.0 sh
+curl -fsSL https://github.com/0xnicholas/tokencamp-tools/releases/latest/download/install.sh | TCAMP_VERSION=v0.3.0 sh
 ```
 
-v0.2 发布不签名、不公证。没有 updater；升级时重新运行安装器。
+发布不签名、不公证。没有 updater；升级时重新运行安装器。
 
 安装详情见 [Install](https://docs.tokencamp.com/tools/tcamp)。
 
@@ -41,10 +41,11 @@ tcamp login
 tcamp claude
 tcamp pi
 tcamp kimi
+tcamp dsh
 ```
 
-`tcamp login` 保存已有的 key。`tcamp claude`、`tcamp pi`、`tcamp kimi` 会
-Configure 并 Launch 对应的 Harness。
+`tcamp login` 保存已有的 key。`tcamp claude`、`tcamp pi`、`tcamp kimi` 和
+`tcamp dsh`（experimental）会 Configure 并 Launch 对应的 Harness。
 
 登录与配置详情见 [Log in and Configure](https://docs.tokencamp.com/tools/tcamp)。
 
@@ -57,6 +58,7 @@ Configure 并 Launch 对应的 Harness。
 | Claude Code | Overlay：`$XDG_CONFIG_HOME/tokencamp/harnesses/claude/settings.json`（回退 `~/.config/tokencamp/harnesses/claude/settings.json`） | `claude --settings <overlay>` |
 | Pi | `$PI_CODING_AGENT_DIR/models.json` 与 `settings.json`（回退 `~/.pi/agent/models.json` 与 `~/.pi/agent/settings.json`），默认值写入 `defaultProvider` 与 `defaultModel` | `pi --provider tokencamp --model <id>` |
 | Kimi Code | `$KIMI_CODE_HOME/config.toml`（回退 `~/.kimi-code/config.toml`） | `kimi -m <alias>` |
+| DeepSeek Harness（experimental） | `$DSH_HOME/profiles/tokencamp/cordis.patch.yml`（回退 `~/.dsh/profiles/tokencamp/cordis.patch.yml`） | `dsh --profile tokencamp` |
 
 详见 [Reference](https://docs.tokencamp.com/tools/tcamp/reference)。
 

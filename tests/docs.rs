@@ -68,6 +68,17 @@ fn section<'a>(text: &'a str, heading: &str) -> &'a str {
     }
 }
 
+fn changelog_section<'a>(text: &'a str, heading: &str) -> &'a str {
+    let start = text
+        .find(heading)
+        .unwrap_or_else(|| panic!("CHANGELOG is missing the {heading:?} section"));
+    let body = &text[start + heading.len()..];
+    match body.find("\n## ") {
+        Some(end) => &body[..end],
+        None => body,
+    }
+}
+
 #[test]
 fn readmes_are_linked_and_share_the_docs_entry_structure() {
     let english = read(README_EN);
@@ -76,11 +87,13 @@ fn readmes_are_linked_and_share_the_docs_entry_structure() {
     assert_contains(&english, "[简体中文](./README.zh-CN.md)");
     assert_contains(&chinese, "[English](./README.md)");
     for text in [&english, &chinese] {
-        assert_contains(text, "v0.2");
+        assert_contains(text, "v0.3");
+        assert_contains(text, "DeepSeek Harness");
         assert_contains(text, "Claude Code");
         assert_contains(text, "Kimi Code");
         assert_contains(text, "[SPEC.md](./SPEC.md)");
         assert_contains(text, "[GLOSSARY.md](./GLOSSARY.md)");
+        assert_absent(text, "v0.2");
     }
 
     assert_eq!(h2_headings(&english), EN.headings());
@@ -130,7 +143,7 @@ fn readmes_repeat_only_the_whitelisted_install_facts() {
             "https://github.com/0xnicholas/tokencamp-tools/releases/latest/download/install.sh | sh",
         );
         assert_eq!(
-            install.matches("TCAMP_VERSION=v0.2.0").count(),
+            install.matches("TCAMP_VERSION=v0.3.0").count(),
             1,
             "the README keeps exactly one pinned install example"
         );
@@ -164,14 +177,20 @@ fn readmes_repeat_only_the_whitelisted_install_facts() {
 }
 
 #[test]
-fn readmes_keep_the_quickstart_to_four_commands_and_one_sentence() {
+fn readmes_keep_the_quickstart_to_five_commands_and_one_sentence() {
     let english_readme = read(README_EN);
     let chinese_readme = read(README_ZH);
     let english = section(&english_readme, EN.quickstart);
     let chinese = section(&chinese_readme, ZH.quickstart);
 
     for quickstart in [english, chinese] {
-        for command in ["tcamp login", "tcamp claude", "tcamp pi", "tcamp kimi"] {
+        for command in [
+            "tcamp login",
+            "tcamp claude",
+            "tcamp pi",
+            "tcamp kimi",
+            "tcamp dsh",
+        ] {
             assert_contains(quickstart, command);
         }
         for removed in [
@@ -194,7 +213,7 @@ fn readmes_keep_the_quickstart_to_four_commands_and_one_sentence() {
 }
 
 #[test]
-fn readmes_keep_the_three_row_config_table_with_both_pi_targets() {
+fn readmes_keep_the_four_row_config_table_with_both_pi_targets() {
     let english_readme = read(README_EN);
     let chinese_readme = read(README_ZH);
     let english = section(&english_readme, EN.configuration);
@@ -204,8 +223,8 @@ fn readmes_keep_the_three_row_config_table_with_both_pi_targets() {
         assert_contains(table, "| Harness | Config target | Launch |");
         assert_eq!(
             table.lines().filter(|line| line.starts_with('|')).count(),
-            5,
-            "the Config table keeps one header, one separator, and three rows"
+            6,
+            "the Config table keeps one header, one separator, and four rows"
         );
         for token in [
             "Claude Code",
@@ -222,6 +241,10 @@ fn readmes_keep_the_three_row_config_table_with_both_pi_targets() {
             "claude --settings",
             "pi --provider tokencamp",
             "kimi -m",
+            "DeepSeek Harness",
+            "$DSH_HOME/profiles/tokencamp/cordis.patch.yml",
+            ".dsh/profiles/tokencamp/cordis.patch.yml",
+            "dsh --profile tokencamp",
         ] {
             assert_contains(table, token);
         }
@@ -240,6 +263,27 @@ fn readmes_keep_the_three_row_config_table_with_both_pi_targets() {
     }
     assert_contains(english, "writes only user-level Config targets");
     assert_contains(chinese, "只写用户级 Config target");
+}
+
+#[test]
+fn readmes_mark_dsh_as_experimental_in_both_languages() {
+    let english = read(README_EN);
+    let chinese = read(README_ZH);
+
+    // D5: the opening paragraph, the Quickstart sentence, and the Config
+    // table row mark dsh as experimental in both languages.
+    assert_contains(
+        &english,
+        "v0.3 supports Claude Code, Pi, Kimi Code, and DeepSeek Harness (experimental).",
+    );
+    assert_contains(
+        &chinese,
+        "v0.3 支持 Claude Code、Pi、Kimi Code 和 DeepSeek Harness（experimental）。",
+    );
+    assert_contains(&english, "`tcamp dsh` (experimental)");
+    assert_contains(&chinese, "`tcamp dsh`（experimental）");
+    assert_contains(&english, "| DeepSeek Harness (experimental) |");
+    assert_contains(&chinese, "| DeepSeek Harness（experimental） |");
 }
 
 #[test]
@@ -355,4 +399,108 @@ fn changelog_is_keep_a_changelog_and_has_complete_release_sections() {
     assert_contains(&changelog, "### Added");
     assert_contains(&changelog, "[0.2.0]:");
     assert_contains(&changelog, "[0.1.0]:");
+}
+
+#[test]
+fn changelog_records_the_v0_3_0_dsh_release() {
+    let changelog = read("CHANGELOG.md");
+    let released = changelog_section(&changelog, "## [0.3.0]");
+
+    // D6: the 0.3.0 section ships `tcamp dsh` (experimental) with the
+    // web-only harness profile, the Verified version policy, and the
+    // status/doctor surface; no "Known limitations" section is added.
+    assert_contains(released, "`tcamp dsh`");
+    assert_contains(released, "experimental");
+    assert_contains(released, "openai-completions");
+    assert_contains(released, "deepseek/deepseek-v4.1-flash");
+    assert_contains(released, "Node.js 24.9.0 or newer");
+    assert_contains(released, "Verified version");
+    assert_contains(released, "web harness profile");
+    assert_contains(
+        released,
+        "Thinking is unverified through tokencamp: keep Effort at Off.",
+    );
+    assert_contains(released, "Stability");
+    assert_contains(released, "`experimental`");
+    assert_contains(released, "harness.dsh.node");
+    assert_contains(released, "harness.dsh.binary");
+    assert_contains(released, "### Changed");
+    assert_contains(released, "README.zh-CN.md");
+    assert_absent(released, "## Known limitations");
+    assert_absent(released, "### Known limitations");
+
+    assert_contains(&changelog, "[0.3.0]:");
+    let unreleased = changelog_section(&changelog, "## [Unreleased]");
+    assert_absent(unreleased, "tcamp dsh");
+}
+
+#[test]
+fn checklist_prepares_the_v0_3_0_dsh_release_blocks() {
+    let checklist = read("RELEASE-CHECKLIST.md");
+
+    // The v0.3.0 block sits above the historical blocks and carries one T1
+    // row per dsh matrix ID from the SPEC section 5 matrix.
+    let block_start = checklist
+        .find("## v0.3.0")
+        .expect("RELEASE-CHECKLIST.md is missing the ## v0.3.0 block");
+    let v020 = checklist
+        .find("## v0.2.0")
+        .expect("RELEASE-CHECKLIST.md is missing the ## v0.2.0 block");
+    assert!(
+        block_start < v020,
+        "the v0.3.0 block must precede the v0.2.0 history block"
+    );
+
+    let mut matrix_ids = Vec::new();
+    for id in 1..=18 {
+        matrix_ids.push(format!("CFG-DSH-{id:02}"));
+    }
+    for id in 15..=19 {
+        matrix_ids.push(format!("CLI-{id}"));
+    }
+    for id in 13..=15 {
+        matrix_ids.push(format!("DR-{id}"));
+    }
+    matrix_ids.push("MOD-07".to_string());
+    matrix_ids.push("PKG-09".to_string());
+    for id in 1..=3 {
+        matrix_ids.push(format!("RED-{id:02}"));
+    }
+    for id in &matrix_ids {
+        let row = format!("| {id} |");
+        assert!(
+            checklist.contains(&row),
+            "the v0.3.0 T1 matrix is missing the {id} row"
+        );
+    }
+
+    // T2 rows: the three dsh rows exist and stay pending for the release
+    // manager, who runs them per the core-path rules below.
+    for (id, status) in [
+        ("COMPAT-05", "pending"),
+        ("SMOKE-04", "pending"),
+        ("DOC-08", "pending"),
+    ] {
+        let row = format!("| {id} |");
+        let line = checklist
+            .lines()
+            .find(|line| line.starts_with(&row))
+            .unwrap_or_else(|| panic!("the v0.3.0 T2 matrix is missing the {id} row"));
+        assert!(line.contains(status), "the {id} row must be {status}");
+    }
+
+    assert_contains(&checklist, "Core path");
+    assert_contains(&checklist, "conditional GO");
+    assert_contains(
+        &checklist,
+        "SMOKE-04 does not allow \"accepted as blocked\"",
+    );
+    assert_contains(&checklist, "hard gate");
+
+    // DOC-08 handover: the docs-site review checklist is written down for
+    // the release manager to execute in tokencamp-www.
+    assert_contains(&checklist, "### DOC-08 review checklist");
+    assert_contains(&checklist, "tokencamp-www");
+    assert_contains(&checklist, "@deepseek-ai/dsh@<latest verified>");
+    assert_contains(&checklist, "npm uninstall -g @deepseek-ai/dsh");
 }

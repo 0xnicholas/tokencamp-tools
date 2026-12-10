@@ -6,6 +6,119 @@ smoke, compatibility, and documentation review.
 
 Result vocabulary: `pass` means the row's full expected behavior was executed locally and passed; `partial` means part of the row was executed locally and the remainder is release-only or has no direct test; `skipped` means the row requires a tag/release and was not executed; `blocked` means a required prerequisite is missing; `deferred` means the SPEC explicitly defers the row; `fail` means an executed check failed. Release-only portions are called out in Notes.
 
+## v0.3.0
+
+Scope: the dsh release — `tcamp dsh` (experimental) support for the DeepSeek
+Harness per #52: the `llm-pi-ai` provider patch and six-model catalog in the
+web harness profile, skeleton generation through `dsh`, the preflight gates
+(Node.js ≥ 24.9.0, the Verified version whitelist), credential-store
+shadowing, status/doctor/uninstall depth, and the release assets (README
+EN/ZH, CHANGELOG, gate-script `DSH_HOME` isolation) assembled by #63.
+Prepared on `integration/dsh` at branch `ticket/dsh-63-release`; the release
+manager merges into `main` and tags `v0.3.0` from `origin/main` after the
+gates below pass. The T1 matrix rows follow `SPEC.md` section 5: the dsh
+increment adds 31 T1 rows (CFG-DSH-01..18, CLI-15..19, DR-13..15, MOD-07,
+PKG-09, RED-01..03), and the T2 matrix adds COMPAT-05, SMOKE-04, and DOC-08.
+Environment for the local run: macOS 13.7.8 (Ventura), Intel x86_64,
+rustc/cargo 1.98.1 stable toolchain plus Rust 1.85.0. The deterministic suite
+exercises dsh through the fake `dsh`/fake `node` fixtures with an isolated
+`DSH_HOME`; the real-dsh executions are the pending T2 rows below.
+
+### Local T1 run
+
+| Command | Result | Measurement / note |
+| --- | --- | --- |
+| `cargo fmt --all -- --check` | pass | 0 diffs |
+| `cargo clippy --all-targets --locked -- -D warnings` | pass | 0 warnings |
+| `cargo test --locked` | pass | 495 passed, 0 failed, 1 ignored (the release-perf test, run separately below) |
+| `cargo +1.85.0 check --all-targets --locked` | pass | MSRV 1.85.0 check completed |
+| `cargo build --release --locked` | pass | `target/release/tcamp` 5,003,624 B; `tcamp --version` prints `tcamp 0.3.0` |
+| `sh scripts/package.sh 0.3.0 x86_64-apple-darwin target/release/tcamp /tmp/tcamp-dist-2026-12-11` | pass | archive 2,388,021 B; entries `tcamp`, `LICENSE`; `.sha256` plus two-space `SHA256SUMS` |
+| `sh scripts/check-release-gates.sh target/release/tcamp /tmp/tcamp-dist-2026-12-11/tcamp-0.3.0-x86_64-apple-darwin.tar.gz` | pass | p95 `--version` 29.1 ms, `--help` 25.5 ms, `status` 27.0 ms, `doctor` 29.1 ms (limits 100/100/500/500); the script's isolation env now includes a created `DSH_HOME` |
+| `cargo test --locked --test perf -- --ignored` | pass | 1 passed; p95 `--version` 14.2 ms, `--help` 21.6 ms, `status` 21.7 ms, `doctor` 14.4 ms |
+| `sh scripts/install-smoke.sh` | pass | `install-smoke: ok`; tampered checksum refused, existing install preserved, shellcheck and `sh -n` clean |
+
+### T1 matrix (dsh increment)
+
+Each dsh matrix ID from the `SPEC.md` section 5 matrix (#52) gets one row;
+the Evidence column cites the suite that pins the row's expected behavior.
+The full suite reran green at this tree; the deterministic dsh coverage runs
+against the fake `dsh`/`node` fixtures, while real-dsh behavior is executed
+by COMPAT-05/SMOKE-04 below.
+
+| ID | Area | Evidence | Result | Notes |
+| --- | --- | --- | --- | --- |
+| CFG-DSH-01 | Skeleton creation | `tests/config_dsh.rs` | pass | Fake `dsh` argv is exactly `--profile tokencamp --from-default-profile web --dump-config`; skeleton failure exits 1 with code `io`, the manual-command hint, and no dsh stderr forwarding. |
+| CFG-DSH-02 | Missing dsh + missing Harness profile | `tests/config_dsh.rs` | pass | `harness_not_found` exit 2 before any write; hint pins `@deepseek-ai/dsh@<latest verified>` and Node.js ≥ 24.9. |
+| CFG-DSH-03 | Missing dsh + existing Harness profile | `tests/config_dsh.rs` | pass | Exit 0; `cordis.patch.yml` updates without calling `dsh` or probing Node. |
+| CFG-DSH-04 | Provider patch | `tests/config_dsh.rs` | pass | Writes `llm-pi-ai` (`openai-completions`, normalized `baseURL`, `apiKeyEnv: TOKENCAMP_API_KEY`, provider `reasoning: off`, route compat switches, six models) and `agent-default-model` defaulting to `deepseek/deepseek-v4.1-flash`; repeat runs print `No changes.` and write nothing. |
+| CFG-DSH-05 | Models/flags | `tests/config_dsh.rs` | pass | The six canonical ids write `agent-default-model`; aliases and invalid values exit 2 without writing, hint lists the six ids. |
+| CFG-DSH-06 | Unowned conflict | `tests/config_dsh.rs` | pass | `config_conflict` exit 2, zero writes, hint explains the `--force` adopt. |
+| CFG-DSH-07 | Force adopt (web) | `tests/config_dsh.rs` | pass | `--force` backs up first, merges the two managed entries, keeps user entries and comments, records `adopted=true`. |
+| CFG-DSH-08 | Non-web reject | `tests/config_dsh.rs` | pass | `--force` still refuses with `config_conflict`; the bundles list is printed. |
+| CFG-DSH-09 | Semantic drift | `tests/config_dsh.rs` | pass | `config_drift` warning; backup first, then the managed entries are rewritten; user entries and comments stay byte-identical. |
+| CFG-DSH-10 | Decorative `name:` ignored | `tests/config_dsh.rs` | pass | dsh-added `name:` keys do not count as drift; no warning, no rewrite. |
+| CFG-DSH-11 | Layout fallback | `tests/config_dsh.rs` | pass | Flow-style/`id`-not-first patches are regenerated whole with `patch_reformatted` and a backup. |
+| CFG-DSH-12 | Unreadable YAML | `tests/config_dsh.rs` | pass | `config_unreadable` exit 2; no write or backup, `--force` does not help. |
+| CFG-DSH-13 | Harness profile recreated | `tests/config_dsh.rs` | pass | Deleting the directory rebuilds the skeleton with the `profile_recreated` warning. |
+| CFG-DSH-14 | Backups | `tests/config_dsh.rs` | pass | Timestamped `0600` backups before each rewrite, keep 3. |
+| CFG-DSH-15 | Lock & symlink | `tests/config_dsh.rs` | pass | Locks `dsh-cordis.patch.yml.lock`; symlink handling follows the shared config-engine policy. |
+| CFG-DSH-16 | Dry-run | `tests/config_dsh.rs` | pass | No subprocess, network, lock, or write; unified diff; the skeleton is marked as would-be-created by dsh. |
+| CFG-DSH-17 | No template reset | `tests/config_dsh.rs` | pass | When the directory exists, the recorded argv never contains `--from-default-profile`. |
+| CFG-DSH-18 | Shadowing | `tests/shadowing.rs` | pass | A `TOKENCAMP_API_KEY` ref (both layouts) blocks launch and `--force` does not bypass; `--no-launch`/`--dry-run` warn `shadowing_conflict`; unreadable stores report per mode; `DEEPSEEK_API_KEY` is not shadowing; values never printed. |
+| CLI-15 | dsh CLI & Launch | `tests/cli.rs` | pass | `after_help`, `Detected harnesses:`, and the codex hint list `dsh (experimental)`; passthrough guard for `--profile`/`--from-default-profile`; launch argv and env exact; the experimental note follows the version warning; `--base-url` lands in the patch. |
+| CLI-16 | dsh TTY first run | `tests/cli_tty.rs`, `tests/config_tty.rs` | pass | TTY hidden input → probe → `Write it? [Y/n]` → launch; `--yes` skips; non-TTY without a key exits 2 with `missing_key`. |
+| CLI-17 | dsh status | `tests/status.rs` | pass | dsh row shows the `$DSH_HOME` target; the configured/conflict matrix follows the four states; the human table gains `Stability` (`stable`×3, dsh `experimental`) and `--json` reports `experimental` per harness. |
+| CLI-18 | dsh uninstall (default) | `tests/uninstall.rs` | pass | Only the two managed entries are stripped; the patch, generated files, and the `$DSH_HOME` root (sessions/storages/logs/credentials) stay byte-identical; drifted entries `keep` with `config_drift` until `--force`. |
+| CLI-19 | dsh uninstall (`--force` / plan / UX) | `tests/uninstall.rs`, `tests/uninstall_tty.rs` | pass | `--force` deletes a clean profile directory; foreign files are refused with the full list and zero changes; dry-run plans `remove`/`keep`/`delete`/`none`; non-TTY without `--yes` exits 2; TTY asks `Proceed with uninstall? [y/N]`. |
+| DR-13 | dsh preflight | `tests/preflight.rs` | pass | Node gate runs before any write (missing/22.x/23.x); off-whitelist versions warn `harness_version` and continue; shadowing behaves per CFG-DSH-18; model 404 exits 2 before the skeleton; `--dry-run` probes nothing. |
+| DR-14 | dsh doctor (offline) | `tests/doctor.rs`, `tests/doctor_json.rs` | pass | The seven `harness.dsh.*` checks cover pass/warn/fail/skip; an uninstalled dsh only warns and exits 0; the board header says `dsh (experimental)`; JSON stays read-only. |
+| DR-15 | dsh doctor (network/verify) | `tests/doctor_network.rs` | pass | `--network --harness dsh` probes all six model ids (200 pass, 404/network fail); `--verify` sends at most one chat request, defaulting to `deepseek/deepseek-v4.1-flash` for a dsh-only filter. |
+| MOD-07 | dsh models | `tests/config_dsh.rs`, `tests/models.rs` | pass | The six shared catalog models reuse the shared order and context/output values; default `deepseek/deepseek-v4.1-flash`; provider `reasoning: off`; `reasoningEfforts` on the two DeepSeek models; the vision model declares `input: [text, image]`. |
+| PKG-09 | dsh release gates | `tests/packaging.rs`, `tests/perf.rs`, `tests/docs.rs` | pass | `scripts/check-release-gates.sh` isolates `DSH_HOME` and creates the directory; latency (startup p95 ≤ 100 ms, offline p95 ≤ 500 ms) and size (≤ 15 MiB / 6 MiB) limits unchanged; no "installed-dsh doctor" gate; YAML dependency passes `deny.toml`; README EN/ZH and CHANGELOG pass the D1–D6 doc tests. |
+| RED-01 | dsh key boundary | `tests/redaction.rs`, `tests/config_dsh.rs` | pass | The sentinel key appears in no artifact (patch, manifest, backups, lock, stdout/stderr/JSON); skeleton failure does not forward dsh stderr. |
+| RED-02 | YAML literal `apiKey` | `tests/redaction.rs` | pass | Dry-run diffs, JSON diffs, and uninstall plans mask a literal `apiKey: sk-...`; the full value never appears. |
+| RED-03 | Shadowing redaction | `tests/shadowing.rs`, `tests/redaction.rs` | pass | Detection reads key names only; messages name the store path and ref; the planted fake secret appears in no output. |
+
+### T2 matrix (manual)
+
+Core path (any fail is a dsh NO-GO: `v0.3.0` is not tagged and
+`integration/dsh` does not merge into `main`): the dsh Web UI launches, all
+six models are visible, `deepseek/deepseek-v4.1-flash` is the default, the
+reply streams, one non-thinking tool loop runs, `--model` switching takes
+effect through tcamp's rewrite of `agent-default-model`, COMPAT-05 passes
+for every whitelisted dsh version, and every dsh T1 row above is `pass`.
+Non-core capabilities fail to a conditional GO with the limitation recorded
+in the CHANGELOG entry, the release note, and the docs Known limitations
+plus a re-verification trigger: vision; thinking + tools; the runtime
+behavior of `--patch` passthrough. Stable harnesses are never blocked by
+dsh. SMOKE-04 does not allow "accepted as blocked" (the issue #46
+re-acceptance clause covers SMOKE-01/02 only), and DOC-08 is a hard gate:
+`v0.3.0` is not tagged while the docs site lacks the dsh pages. The
+sign-off is still the release manager. All three rows are `pending` until
+the release manager executes them; they cannot be pre-filled by this
+release-prep branch.
+
+| ID | Date | OS/arch | Harness version | Key (masked) | Result | Request ID | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| COMPAT-05 | pending | — | — | — | pending | — | For each whitelisted dsh version (currently `0.2.2-rc.1`): real `@deepseek-ai/dsh` on Node.js ≥ 24.9, synthetic key, isolated `DSH_HOME`. Run `tcamp dsh --no-launch`, `dsh --profile tokencamp --dump-config`, `tcamp dsh -- --version`, `tcamp status`, `tcamp doctor`. Pass: the four generated files plus the two entries are written; `--dump-config` exits 0 and contains `providers.tokencamp` with the six models; `--version` prints the expected version; `harness.dsh.binary` and `harness.dsh.node` pass; record the Node and dsh versions. |
+| SMOKE-04 | pending | — | — | — | pending | — | Requires a COMPAT-05-verified dsh version, a real tokencamp key, and a runnable desktop/browser. Run `tcamp dsh` (Web UI): streaming conversation, one read-file + edit/command tool loop, `tcamp dsh --model deepseek/deepseek-v4-pro` and `--model tokencamp/auto` switching. Non-core sub-items: vision; thinking + tools; confirm High/Max Effort optionality and the warning under the final `reasoning: off` patch (E2E gap). Record date, OS/arch, dsh and Node versions, masked key, request id. SMOKE-04 does not allow "accepted as blocked". |
+| DOC-08 | pending | — | — | — | pending | — | README EN/ZH pass the D1–D6 doc tests (automated, green above). The docs site Start / Reference / Troubleshooting / Security pages must cover the #52 §14 dsh content per the DOC-08 review checklist below. Hard gate: `v0.3.0` is not tagged while the docs site lacks the dsh pages. Owner: release manager; the page changes land in tokencamp-www. |
+
+### DOC-08 review checklist (tokencamp-www)
+
+Handover list assembled from #52 §14 for the release manager to execute in
+tokencamp-www before tagging `v0.3.0` (Start, Reference, Troubleshooting,
+and Security and limitations pages):
+
+- Install: Node.js 24.9.0 or newer, first on PATH; `npm install -g @deepseek-ai/dsh@<latest verified>`; off-whitelist versions only warn; tcamp never installs or upgrades dsh or Node.
+- Configure: `tcamp dsh` and `--no-launch`; `--no-launch` still requires dsh on PATH when the harness profile is missing; `--` passthrough and the two rejected flags (`--profile`, `--from-default-profile`); `--model` accepts the six ids and only affects newly created agents; the Web UI defaults to `127.0.0.1:3080`; `tcamp dsh -- --no-open` and `tcamp dsh -- --port <n>`.
+- Config targets: the target path; the two owned entries, everything else preserved; the other 3 generated files belong to dsh; backups keep 3; Drift semantics; `--force` adopts; non-web harness profiles are unsupported.
+- status / doctor: the `Stability` column and the JSON `experimental` field; `harness.dsh.node`; the Verified version semantics.
+- Uninstall: by default only the entries are stripped and the harness profile is kept; `--force` deletes the whole harness profile but refuses foreign files and lists them; sessions, credentials, and logs are never touched; dsh and Node are not uninstalled (`npm uninstall -g @deepseek-ai/dsh`).
+- Troubleshooting: missing install / Node version; what an unverified version means; 401 after configuration → the credential store `TOKENCAMP_API_KEY` ref (launch blocks and `--force` does not bypass) and `DEEPSEEK_API_KEY` is not shadowing; manual `dsh --profile tokencamp --dump-config` caveats; do not re-configure while the Web UI is running; unowned → `--force` adopt, non-web manual; symlinked harness profile directories are unsupported; `--model` does not affect existing sessions; uninstall corners; dsh log privacy and `?token=` URLs must not be pasted publicly.
+- Security and limitations / Known limitations: experimental status and graduation conditions; the web-only harness profile; the Verified version policy; credential priority; the key is never written into the harness profile; the dsh log caveat; the #52 §17 limitation list (thinking, `tokencamp/auto`, vision, production Base URL, no `--model` switch, auto `reasoningEfforts`, provisional whitelist, web-only profile, Pi tool-loop evidence).
+
 ## v0.2.0
 
 Scope: the catalog increment only — `deepseek/deepseek-v4.1-flash` exposed to

@@ -1,8 +1,8 @@
 # tcamp
 
 `tcamp` is the first Tool in the tokencamp-tools Toolkit. It is a single
-binary that configures a Harness to use tokencamp and then Launches it. v0.2
-supports Claude Code, Pi, and Kimi Code.
+binary that configures a Harness to use tokencamp and then Launches it.
+v0.3 supports Claude Code, Pi, Kimi Code, and DeepSeek Harness (experimental).
 
 English | [简体中文](./README.zh-CN.md)
 
@@ -24,13 +24,13 @@ arm64, static musl builds). Windows is not supported.
 curl -fsSL https://github.com/0xnicholas/tokencamp-tools/releases/latest/download/install.sh | sh
 ```
 
-Pin v0.2.0 with `TCAMP_VERSION`:
+Pin v0.3.0 with `TCAMP_VERSION`:
 
 ```sh
-curl -fsSL https://github.com/0xnicholas/tokencamp-tools/releases/latest/download/install.sh | TCAMP_VERSION=v0.2.0 sh
+curl -fsSL https://github.com/0xnicholas/tokencamp-tools/releases/latest/download/install.sh | TCAMP_VERSION=v0.3.0 sh
 ```
 
-v0.2 releases are not signed or notarized.
+Releases are not signed or notarized.
 There is no updater; re-run the installer to upgrade.
 
 See [Install](https://docs.tokencamp.com/tools/tcamp) for details.
@@ -42,10 +42,12 @@ tcamp login
 tcamp claude
 tcamp pi
 tcamp kimi
+tcamp dsh
 ```
 
-`tcamp login` stores an existing key. `tcamp claude`, `tcamp pi`, and
-`tcamp kimi` Configure and Launch their Harness.
+`tcamp login` stores an existing key. `tcamp claude`, `tcamp pi`,
+`tcamp kimi`, and `tcamp dsh` (experimental) Configure and Launch their
+Harness.
 
 See [Log in and Configure](https://docs.tokencamp.com/tools/tcamp) for details.
 
@@ -58,6 +60,7 @@ See [Log in and Configure](https://docs.tokencamp.com/tools/tcamp) for details.
 | Claude Code | Overlay at `$XDG_CONFIG_HOME/tokencamp/harnesses/claude/settings.json` (fallback `~/.config/tokencamp/harnesses/claude/settings.json`) | `claude --settings <overlay>` |
 | Pi | `$PI_CODING_AGENT_DIR/models.json` and `settings.json` (fallback `~/.pi/agent/models.json` and `~/.pi/agent/settings.json`), with defaults in `defaultProvider` and `defaultModel` | `pi --provider tokencamp --model <id>` |
 | Kimi Code | `$KIMI_CODE_HOME/config.toml` (fallback `~/.kimi-code/config.toml`) | `kimi -m <alias>` |
+| DeepSeek Harness (experimental) | `$DSH_HOME/profiles/tokencamp/cordis.patch.yml` (fallback `~/.dsh/profiles/tokencamp/cordis.patch.yml`) | `dsh --profile tokencamp` |
 
 See [Reference](https://docs.tokencamp.com/tools/tcamp/reference) for details.
 

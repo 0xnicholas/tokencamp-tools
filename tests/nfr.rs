@@ -124,7 +124,7 @@ fn offline_commands_make_zero_outbound_connections() {
 
     let version = run_through_proxy(&env, &proxy_url, &["--version"], None);
     assert_code(&version, &[0]);
-    assert!(combined(&version).contains("tcamp 0.2.0"));
+    assert!(combined(&version).contains("tcamp 0.3.0"));
 
     let help = run_through_proxy(&env, &proxy_url, &["--help"], None);
     assert_code(&help, &[0]);
