@@ -660,6 +660,43 @@ fn launch_gates_run_before_any_write() {
 }
 
 #[test]
+fn an_unusable_node_output_is_not_reported_as_below_the_floor() {
+    let env = TestEnv::new();
+    env.create_web_profile();
+    let server = model_server();
+    env.login(&server.url(""), KEY);
+    env.fake_dsh("0.2.2-rc.1");
+
+    // Garbage output: the honest diagnosis is a broken probe, not an old
+    // Node; the gate still refuses with the same exit code either way.
+    env.fake_node("nonsense");
+    let output = run(&env, &["dsh"]);
+    assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
+    let err = stderr(&output);
+    assert!(
+        err.contains(
+            "error: `node --version` printed \"nonsense\", which is not a usable version; node 24.9.0 or newer is required to run dsh [harness_not_found]"
+        ),
+        "{err}"
+    );
+    assert_eq!(fs::read_to_string(env.dsh_patch_path()).unwrap(), "[]\n");
+
+    // No usable output at all: its own wording, without a phantom version.
+    env.fake_node("");
+    let output = run(&env, &["dsh"]);
+    assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
+    let err = stderr(&output);
+    assert!(
+        err.contains(
+            "error: `node --version` failed or printed no usable version; node 24.9.0 or newer is required to run dsh [harness_not_found]"
+        ),
+        "{err}"
+    );
+    assert!(!err.contains("(found"), "no version is quoted: {err}");
+    assert_eq!(fs::read_to_string(env.dsh_patch_path()).unwrap(), "[]\n");
+}
+
+#[test]
 fn a_version_outside_the_whitelist_warns_and_still_launches() {
     let env = TestEnv::new();
     env.create_web_profile();

@@ -268,6 +268,18 @@ pub fn probe_node() -> NodeProbe {
     }
 }
 
+/// The honest diagnosis for [`NodeProbe::Unusable`]: `node --version` broke
+/// or its output is not a version — a different failure mode from an old
+/// Node, so it must not be phrased as "below the floor". Shared by the
+/// launch gate and the doctor check, which apply their own severities.
+pub fn unusable_node_detail(raw: &str) -> String {
+    if raw.is_empty() {
+        "`node --version` failed or printed no usable version".to_string()
+    } else {
+        format!("`node --version` printed {raw:?}, which is not a usable version")
+    }
+}
+
 /// The first `node` on PATH must exist and be at or above the floor; dsh
 /// itself does not check Node and silently no-ops below it.
 pub fn check_node() -> Result<(), TcampError> {
@@ -284,7 +296,13 @@ pub fn check_node() -> Result<(), TcampError> {
             NODE_HINT,
         )),
         NodeProbe::Below(found) => Err(below(&found)),
-        NodeProbe::Unusable(found) => Err(below(&found)),
+        NodeProbe::Unusable(found) => Err(TcampError::harness_not_found(
+            format!(
+                "{}; node {NODE_FLOOR_LABEL} or newer is required to run dsh",
+                unusable_node_detail(&found)
+            ),
+            NODE_HINT,
+        )),
     }
 }
 

@@ -886,7 +886,11 @@ fn inspect_dsh_node(configured: bool) -> Check {
         .with_code("node_version"),
         dsh::NodeProbe::Unusable(raw) => check(
             severity,
-            format!("node {raw} is below the required {}", dsh::NODE_FLOOR_LABEL),
+            format!(
+                "{}; node {} or newer is required",
+                dsh::unusable_node_detail(&raw),
+                dsh::NODE_FLOOR_LABEL
+            ),
         )
         .with_code("node_version"),
         dsh::NodeProbe::Missing => Check::new(

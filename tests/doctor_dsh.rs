@@ -234,6 +234,45 @@ fn a_configured_dsh_passes_config_ownership_and_backups() {
 }
 
 #[test]
+fn an_unusable_node_probe_is_not_reported_as_below_the_floor() {
+    let env = TestEnv::new();
+    let server = model_server();
+    configure_owned_dsh(&env, &server);
+
+    // Garbage version output: its own diagnosis, not the below-floor copy;
+    // the severity stays the Below severity (fail, configured harness).
+    env.fake_node("nonsense");
+    let output = run(&env, &["doctor", "--harness", "dsh", "--json"]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let report = json(&output);
+    assert_eq!(check_status(&report, "harness.dsh.node"), "fail");
+    assert_eq!(check_code(&report, "harness.dsh.node"), "node_version");
+    let message = check(&report, "harness.dsh.node")["message"]
+        .as_str()
+        .expect("node check message");
+    assert!(
+        message.contains("`node --version` printed \"nonsense\", which is not a usable version"),
+        "{message}"
+    );
+    assert!(!message.contains("is below the required"), "{message}");
+
+    // Empty version output keeps its own wording too, with no double space.
+    env.fake_node("");
+    let output = run(&env, &["doctor", "--harness", "dsh", "--json"]);
+    let report = json(&output);
+    assert_eq!(check_status(&report, "harness.dsh.node"), "fail");
+    let message = check(&report, "harness.dsh.node")["message"]
+        .as_str()
+        .expect("node check message");
+    assert!(
+        message.contains("`node --version` failed or printed no usable version"),
+        "{message}"
+    );
+    assert!(!message.contains("is below the required"), "{message}");
+    assert!(!message.contains("  "), "no double space: {message}");
+}
+
+#[test]
 fn an_unparsable_or_non_array_patch_fails_config_as_unreadable() {
     for contents in ["not yaml: [\n", "just: a mapping\n", "[1, 2\n"] {
         let env = TestEnv::new();
