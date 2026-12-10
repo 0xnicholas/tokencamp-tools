@@ -1287,6 +1287,32 @@ impl ConfigureFlow for DshFlow {
         "pass a different model with `--model`, or upgrade tcamp when the curated catalog changes"
     }
 
+    /// The dsh credential store wins over the launch environment, so it is
+    /// probed before anything is written: a `TOKENCAMP_API_KEY` ref blocks
+    /// the launch (`--force` does not bypass it) and downgrades to a warning
+    /// for `--no-launch` / `--dry-run`, which still write and plan.
+    fn check_shadowing(
+        &self,
+        args: &HarnessArgs,
+        warnings: &mut Vec<Warning>,
+    ) -> Result<(), TcampError> {
+        let credentials = self
+            .paths
+            .as_ref()
+            .expect("paths resolved")
+            .credentials
+            .clone();
+        let shadowing = dsh::inspect_shadowing(&credentials);
+        if args.dry_run || args.no_launch {
+            if let Some(warning) = shadowing.warning(&credentials) {
+                warnings.push(warning);
+            }
+        } else if let Some(error) = shadowing.error(&credentials) {
+            return Err(error);
+        }
+        Ok(())
+    }
+
     fn launch_gates(&mut self, warnings: &mut Vec<Warning>) -> Result<(), TcampError> {
         let paths = self.paths.as_ref().expect("paths resolved");
         let binary = dsh::require_binary(paths)?;
