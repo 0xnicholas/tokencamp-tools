@@ -751,6 +751,39 @@ mod tests {
     }
 
     #[test]
+    fn the_web_template_patch_becomes_the_whole_document() {
+        // Byte-for-byte the file dsh 0.2.2-rc.1's web template writes: a
+        // three-line comment header followed by the empty patch list. Entries
+        // cannot follow `[]`, so the document is replaced; the header is dsh
+        // boilerplate about the file, not user content to preserve.
+        let template = concat!(
+            "# Your patch layer for this dsh profile, applied after every bundle layer:\n",
+            "# a top-level YAML array of loader patch entries (id-targeted config\n",
+            "# overrides, disables, and insert lists; `!!js` expressions allowed).\n",
+            "[]\n",
+        );
+        assert_eq!(template.len(), 217, "the template captured from dsh");
+
+        let merged = merge_patch(
+            Some(template.as_bytes()),
+            Path::new("cordis.patch.yml"),
+            BASE,
+            DEFAULT_MODEL,
+        )
+        .expect("merge succeeds");
+        let text = String::from_utf8(merged).expect("UTF-8");
+        assert!(text.starts_with("- id: llm-pi-ai\n"), "text: {text}");
+        assert!(
+            !text.contains("# Your patch layer"),
+            "the template header is replaced: {text}"
+        );
+
+        let parsed = load_patch(&text, Path::new("cordis.patch.yml"))
+            .expect("the result is a patch list dsh accepts");
+        assert_eq!(parsed.len(), 2, "exactly the two managed entries");
+    }
+
+    #[test]
     fn a_patch_without_a_trailing_newline_stays_well_formed() {
         let merged = merge_patch(
             Some(b"- id: other\n  config:\n    keep: true"),
