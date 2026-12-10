@@ -1364,7 +1364,13 @@ impl ConfigureFlow for DshFlow {
             self.skeleton_lock = Some(guard);
             return Ok(Vec::new());
         }
-        let binary = dsh::require_binary(&paths)?;
+        // The launch gates are forced whenever the profile is missing, so
+        // the binary they resolved is already in hand here; probing PATH a
+        // second time would only repeat their answer.
+        let binary = self
+            .binary
+            .clone()
+            .expect("the launch gates resolved the dsh binary before the skeleton runs");
         dsh::generate_skeleton(&paths, &binary, warnings)?;
         self.skeleton_generated = true;
         self.skeleton_lock = Some(guard);

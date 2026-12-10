@@ -1300,12 +1300,14 @@ fn parse_owned_entry(text: &str) -> Yaml {
 }
 
 /// The desired state of both owned entries as parsed YAML, built from the
-/// same canonical lines the writer emits.
-fn desired_owned_entries(base_url: &str, model: &str) -> [(&'static str, Yaml); 2] {
+/// same canonical lines the writer emits. `base_url` is `None` when the
+/// comparison strips the connection-scoped `baseURL` anyway (drift
+/// judgments), so no placeholder URL has to agree with the caller.
+fn desired_owned_entries(base_url: Option<&str>, model: &str) -> [(&'static str, Yaml); 2] {
     [
         (
             LLM_ENTRY_ID,
-            parse_owned_entry(&llm_entry_lines(base_url).join("\n")),
+            parse_owned_entry(&llm_entry_lines(base_url.unwrap_or("")).join("\n")),
         ),
         (
             DEFAULT_MODEL_ENTRY_ID,
@@ -1380,7 +1382,7 @@ fn semantic_eq(left: &Yaml, right: &Yaml) -> bool {
 /// the desired state (modulo the decorative `name:` keys), including the
 /// connection's Base URL. Such a file is converged: nothing is rewritten.
 fn entries_equal_desired(parsed: &[Yaml], base_url: &str, model: &str) -> bool {
-    desired_owned_entries(base_url, model)
+    desired_owned_entries(Some(base_url), model)
         .into_iter()
         .all(|(id, desired)| {
             entry_by_id(parsed, id)
@@ -1416,7 +1418,7 @@ pub fn semantic_drift(
 /// connection-scoped `baseURL` is stripped from both sides, so switching
 /// connections never reads as an external edit.
 fn drifted_entries(parsed: &[Yaml], model: &str) -> bool {
-    desired_owned_entries("", model)
+    desired_owned_entries(None, model)
         .into_iter()
         .any(|(id, desired)| {
             let desired = without_base_url(&desired);
