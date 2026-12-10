@@ -917,21 +917,7 @@ fn splice_out_managed_entries(
     }
 
     let finished = finish_patch(&result, path)?;
-    let survivors = load_patch(&result, path)?;
-    let kept: Vec<&Yaml> = survivors
-        .iter()
-        .filter(|entry| entry_id_of(entry).is_none_or(|id| !OWNED_ENTRY_IDS.contains(&id)))
-        .collect();
-    let originals: Vec<&Yaml> = parsed
-        .iter()
-        .filter(|entry| entry_id_of(entry).is_none_or(|id| !OWNED_ENTRY_IDS.contains(&id)))
-        .collect();
-    if kept.len() != originals.len()
-        || !kept
-            .iter()
-            .zip(&originals)
-            .all(|(entry, original)| semantic_eq(entry, original))
-    {
+    if !user_entries_intact(&result, &user_entries(parsed), path)? {
         // The splice touched something it should not have; regenerate from
         // the parsed document instead of trusting the byte ranges.
         return Ok(None);
@@ -939,16 +925,54 @@ fn splice_out_managed_entries(
     Ok(Some(finished))
 }
 
+/// The parsed document's entries with both managed entries removed — the
+/// user content every rewrite below must carry through unchanged.
+fn user_entries(parsed: &[Yaml]) -> Vec<Yaml> {
+    parsed
+        .iter()
+        .filter(|entry| entry_id_of(entry).is_none_or(|id| !OWNED_ENTRY_IDS.contains(&id)))
+        .cloned()
+        .collect()
+}
+
+/// Whether the rewritten document carries every user entry with its original
+/// semantic content: the shared verification behind the splice and the two
+/// whole-file regenerations.
+fn user_entries_intact(text: &str, others: &[Yaml], path: &Path) -> Result<bool, TcampError> {
+    let surviving = load_patch(text, path)?;
+    let kept: Vec<&Yaml> = surviving
+        .iter()
+        .filter(|entry| entry_id_of(entry).is_none_or(|id| !OWNED_ENTRY_IDS.contains(&id)))
+        .collect();
+    Ok(kept.len() == others.len()
+        && kept
+            .iter()
+            .zip(others)
+            .all(|(entry, original)| semantic_eq(entry, original)))
+}
+
+/// The refusal when a rewrite dropped or mangled a user entry: the emitter
+/// corrupted something, so tcamp refuses loudly instead of writing broken
+/// content.
+fn verify_user_entries_intact(text: &str, others: &[Yaml], path: &Path) -> Result<(), TcampError> {
+    if !user_entries_intact(text, others, path)? {
+        return Err(TcampError::io(
+            format!(
+                "tcamp could not re-serialize the user entries of {}; this is a tcamp bug, please report it",
+                path.display()
+            ),
+            "the file was not modified; the current entries are still in place",
+        ));
+    }
+    Ok(())
+}
+
 /// The whole-file regeneration fallback for the removal: every user entry is
 /// re-emitted from the parsed document without the managed ones. Comments and
 /// the original layout do not survive, which the `patch_reformatted` warning
 /// and the pre-write backup cover.
 fn regenerate_without_managed_entries(parsed: &[Yaml], path: &Path) -> Result<Vec<u8>, TcampError> {
-    let others: Vec<Yaml> = parsed
-        .iter()
-        .filter(|entry| entry_id_of(entry).is_none_or(|id| !OWNED_ENTRY_IDS.contains(&id)))
-        .cloned()
-        .collect();
+    let others = user_entries(parsed);
     let text = if others.is_empty() {
         "[]\n".to_string()
     } else {
@@ -959,29 +983,7 @@ fn regenerate_without_managed_entries(parsed: &[Yaml], path: &Path) -> Result<Ve
         text
     };
     let bytes = finish_patch(&text, path)?;
-
-    // The regenerated document must carry every user entry with its original
-    // semantic content; a mismatch means the emitter corrupted something, so
-    // tcamp refuses loudly instead of writing broken content.
-    let surviving = load_patch(&text, path)?;
-    let kept: Vec<&Yaml> = surviving
-        .iter()
-        .filter(|entry| entry_id_of(entry).is_none_or(|id| !OWNED_ENTRY_IDS.contains(&id)))
-        .collect();
-    if kept.len() != others.len()
-        || !kept
-            .iter()
-            .zip(&others)
-            .all(|(entry, original)| semantic_eq(entry, original))
-    {
-        return Err(TcampError::io(
-            format!(
-                "tcamp could not re-serialize the user entries of {}; this is a tcamp bug, please report it",
-                path.display()
-            ),
-            "the file was not modified; the current entries are still in place",
-        ));
-    }
+    verify_user_entries_intact(&text, &others, path)?;
     Ok(bytes)
 }
 
@@ -1109,11 +1111,7 @@ fn regenerate_patch(
     base_url: &str,
     model: &str,
 ) -> Result<Vec<u8>, TcampError> {
-    let others: Vec<Yaml> = parsed
-        .iter()
-        .filter(|entry| entry_id_of(entry).is_none_or(|id| !OWNED_ENTRY_IDS.contains(&id)))
-        .cloned()
-        .collect();
+    let others = user_entries(parsed);
 
     let mut text = new_patch(base_url, model);
     if !others.is_empty() {
@@ -1123,29 +1121,7 @@ fn regenerate_patch(
         }
     }
     let bytes = finish_patch(&text, path)?;
-
-    // The regenerated document must carry every user entry with its original
-    // semantic content; a mismatch means the emitter corrupted something, so
-    // tcamp refuses loudly instead of writing broken content.
-    let surviving = load_patch(&text, path)?;
-    let kept: Vec<&Yaml> = surviving
-        .iter()
-        .filter(|entry| entry_id_of(entry).is_none_or(|id| !OWNED_ENTRY_IDS.contains(&id)))
-        .collect();
-    if kept.len() != others.len()
-        || !kept
-            .iter()
-            .zip(&others)
-            .all(|(entry, original)| semantic_eq(entry, original))
-    {
-        return Err(TcampError::io(
-            format!(
-                "tcamp could not re-serialize the user entries of {}; this is a tcamp bug, please report it",
-                path.display()
-            ),
-            "the file was not modified; the current entries are still in place",
-        ));
-    }
+    verify_user_entries_intact(&text, &others, path)?;
     Ok(bytes)
 }
 
