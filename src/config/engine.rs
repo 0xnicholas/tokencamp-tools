@@ -31,6 +31,10 @@ pub struct Inspection {
     pub model_ids: Vec<String>,
     pub provider_entry: Option<String>,
     pub defaults: BTreeMap<String, String>,
+    /// Harness-specific warnings computed during inspection (dsh reports its
+    /// spec wording for drift and reformatting); the engine surfaces them
+    /// verbatim on real runs and in dry-run plans.
+    pub warnings: Vec<Warning>,
 }
 
 pub type InspectFn<'a> =
@@ -63,7 +67,7 @@ pub fn converge(request: Request<'_>) -> Result<Outcome, TcampError> {
 
     if request.dry_run {
         let manifest = Manifest::load().ok();
-        inspect(&request, &existing, manifest.as_ref())?;
+        let inspection = inspect(&request, &existing, manifest.as_ref())?;
         let action = action_for(&existing, &desired);
         let diff = if action == Action::None {
             String::new()
@@ -75,7 +79,7 @@ pub fn converge(request: Request<'_>) -> Result<Outcome, TcampError> {
             action,
             backup: None,
             diff: Some(diff),
-            warnings: Vec::new(),
+            warnings: inspection.warnings,
             declined: false,
         });
     }
@@ -140,6 +144,7 @@ pub fn converge(request: Request<'_>) -> Result<Outcome, TcampError> {
             ),
         ));
     }
+    warnings.extend(inspection.warnings);
 
     let mut backup = None;
     match (creating, action) {

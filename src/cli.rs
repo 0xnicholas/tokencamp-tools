@@ -928,6 +928,7 @@ impl ConfigureFlow for ClaudeFlow {
                     model_ids: models::claude_model_ids(models::DEFAULT_MAIN_MODEL),
                     provider_entry: None,
                     defaults: std::collections::BTreeMap::new(),
+                    warnings: Vec::new(),
                 })
             },
         )

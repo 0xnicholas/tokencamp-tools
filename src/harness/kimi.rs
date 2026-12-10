@@ -480,6 +480,7 @@ fn inspection(
         model_ids,
         provider_entry: Some(PROVIDER_ID.to_string()),
         defaults,
+        warnings: Vec::new(),
     }
 }
 

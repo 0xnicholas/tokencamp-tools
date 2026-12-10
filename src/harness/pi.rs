@@ -614,6 +614,7 @@ pub fn inspect_models(
         model_ids,
         provider_entry: Some(PROVIDER_ID.to_string()),
         defaults: BTreeMap::new(),
+        warnings: Vec::new(),
     };
 
     let Some(contents) = existing else {
@@ -785,6 +786,7 @@ pub fn inspect_settings(existing: Option<&[u8]>, path: &Path) -> Result<Inspecti
         model_ids: Vec::new(),
         provider_entry: None,
         defaults: merge.defaults,
+        warnings: Vec::new(),
     })
 }
 

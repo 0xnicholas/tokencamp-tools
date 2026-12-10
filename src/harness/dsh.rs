@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use yaml_rust2::Yaml;
+use yaml_rust2::YamlEmitter;
 use yaml_rust2::YamlLoader;
 
 use crate::config::engine::Inspection;
@@ -28,6 +29,8 @@ pub const NODE_HINT: &str =
     "install Node.js 24.9 or newer (https://nodejs.org) and make sure it is first on PATH";
 pub const LLM_ENTRY_ID: &str = "llm-pi-ai";
 pub const DEFAULT_MODEL_ENTRY_ID: &str = "agent-default-model";
+/// The two entries tcamp owns in every patch, in canonical order.
+const OWNED_ENTRY_IDS: [&str; 2] = [LLM_ENTRY_ID, DEFAULT_MODEL_ENTRY_ID];
 pub const DEFAULT_MODEL: &str = models::DEEPSEEK_FLASH_MODEL;
 const API_KEY_ENV: &str = "TOKENCAMP_API_KEY";
 const PROFILE_BUNDLES: [&str; 2] = ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"];
@@ -462,12 +465,51 @@ pub fn inspect_models(
     } else {
         check_ownership(paths, existing, entry, force)?
     };
+
+    let mut warnings = Vec::new();
+    if let Some(text) = decode_patch(existing, &paths.patch)? {
+        let parsed = load_patch(text, &paths.patch)?;
+        if !parsed.is_empty() {
+            // The regeneration fallback runs for any parseable patch, owned
+            // or being adopted: it re-emits the whole file and drops
+            // comments, so the warning must fire wherever it will run.
+            if !layout_locates_entries(text, &parsed) {
+                warnings.push(Warning::new(
+                    "patch_reformatted",
+                    "cordis.patch.yml is not in the expected layout; tcamp regenerated the whole file (backup kept)",
+                ));
+            }
+            if owned_entry(entry) {
+                // The file has drifted when it matches neither the state tcamp
+                // last wrote (the recorded selection) nor the desired state of
+                // this run: a connection switch or an explicit --model rewrites
+                // silently, while an external edit warns.
+                let baseline = entry
+                    .and_then(|entry| entry.model_ids.first())
+                    .cloned()
+                    .unwrap_or_else(|| model.to_string());
+                let drifted = semantic_drift(existing, &paths.patch, &baseline)?
+                    && semantic_drift(existing, &paths.patch, model)?;
+                if drifted {
+                    warnings.push(Warning::new(
+                        "config_drift",
+                        "cordis.patch.yml was changed outside tcamp; the tokencamp entries were rewritten (backup kept)",
+                    ));
+                }
+            }
+        }
+    }
+
     Ok(Inspection {
+        // dsh carries its own spec wording for drift via `warnings`; the
+        // engine's generic drift message stays reserved for the other
+        // harnesses.
         drift: false,
         adopted: ownership.adopted,
         model_ids: vec![model.to_string()],
         provider_entry: Some(PROVIDER_ID.to_string()),
         defaults: BTreeMap::new(),
+        warnings,
     })
 }
 
@@ -479,13 +521,41 @@ pub fn inspect_status(
     let Some(text) = decode_patch(existing, path)? else {
         return Ok(crate::harness::StatusSnapshot::default());
     };
-    load_patch(text, path)?;
+    let parsed = load_patch(text, path)?;
 
+    // configured requires the manifest entry and both managed entries
+    // actually present in the (parseable) patch — the llm entry must still
+    // carry the tokencamp provider config. An existing patch without that
+    // combination is a conflict.
     let owned = owned_entry(entry);
+    let llm_present = entry_by_id(&parsed, LLM_ENTRY_ID).is_some_and(carries_tokencamp_provider);
+    let default_present = entry_by_id(&parsed, DEFAULT_MODEL_ENTRY_ID).is_some();
+    let configured = owned && llm_present && default_present;
     Ok(crate::harness::StatusSnapshot {
-        configured: owned,
-        conflict: !owned,
+        configured,
+        conflict: !configured,
     })
+}
+
+/// Whether the parsed `llm-pi-ai` entry still carries the tokencamp provider
+/// config that status counts as the configuration.
+fn carries_tokencamp_provider(entry: &Yaml) -> bool {
+    let Some(config) = entry
+        .as_hash()
+        .and_then(|hash| hash.get(&Yaml::String("config".to_string())))
+    else {
+        return false;
+    };
+    let Some(providers) = config
+        .as_hash()
+        .and_then(|hash| hash.get(&Yaml::String("providers".to_string())))
+    else {
+        return false;
+    };
+    providers
+        .as_hash()
+        .and_then(|hash| hash.get(&Yaml::String(PROVIDER_ID.to_string())))
+        .is_some()
 }
 
 /// Interim uninstall plan: the full dsh removal contract ships with the
@@ -547,12 +617,20 @@ pub fn merge_patch(
     if parsed.is_empty() {
         return Ok(new_patch(base_url, model).into_bytes());
     }
+    // A layout the byte-range writer cannot trust (flow style, `id` not the
+    // first key, duplicate managed entries) is regenerated whole.
+    if !layout_locates_entries(text, &parsed) {
+        return regenerate_patch(&parsed, path, base_url, model);
+    }
+    // Already converged (the config-editor's decorative `name:` keys and any
+    // user entries elsewhere are not desired-state changes): not a single
+    // byte of the file is rewritten.
+    if entries_equal_desired(&parsed, base_url, model) {
+        return Ok(existing.expect("decoded contents").to_vec());
+    }
 
     let ends_with_newline = text.ends_with('\n');
-    let mut lines: Vec<&str> = text.split('\n').collect();
-    if ends_with_newline && lines.last().is_some_and(|line| line.is_empty()) {
-        lines.pop();
-    }
+    let lines = document_lines(text);
 
     let items = locate_entries(&lines);
     let ranges: Vec<(usize, usize)> = items
@@ -586,6 +664,107 @@ pub fn merge_patch(
         text.push('\n');
     }
     finish_patch(&text, path)
+}
+
+/// The document split into content lines: a trailing empty line from a final
+/// newline is dropped so line indices address real content.
+fn document_lines(text: &str) -> Vec<&str> {
+    let ends_with_newline = text.ends_with('\n');
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    if ends_with_newline && lines.last().is_some_and(|line| line.is_empty()) {
+        lines.pop();
+    }
+    lines
+}
+
+/// Whether the two owned entries sit where the byte-range writer can find
+/// them: block-style top-level items with `id` as the first key, at most one
+/// each. Flow style, `id` not the first key, duplicate managed entries, or an
+/// id line tcamp cannot cleanly read all force whole-file regeneration.
+fn layout_locates_entries(text: &str, parsed: &[Yaml]) -> bool {
+    let located = locate_entries(&document_lines(text));
+    OWNED_ENTRY_IDS.into_iter().all(|id| {
+        let parsed_count = parsed
+            .iter()
+            .filter(|entry| entry_id_of(entry) == Some(id))
+            .count();
+        let located_count = located
+            .iter()
+            .filter(|(_, found)| *found == Some(id))
+            .count();
+        parsed_count == located_count && parsed_count <= 1
+    })
+}
+
+/// The whole-file regeneration fallback for patches tcamp cannot edit in
+/// place: the two canonical entries first, then every other entry re-emitted
+/// from the parsed document. User entries keep their semantic content;
+/// comments and the original layout do not survive, which the
+/// `patch_reformatted` warning and the backup cover.
+fn regenerate_patch(
+    parsed: &[Yaml],
+    path: &Path,
+    base_url: &str,
+    model: &str,
+) -> Result<Vec<u8>, TcampError> {
+    let others: Vec<Yaml> = parsed
+        .iter()
+        .filter(|entry| entry_id_of(entry).is_none_or(|id| !OWNED_ENTRY_IDS.contains(&id)))
+        .cloned()
+        .collect();
+
+    let mut text = new_patch(base_url, model);
+    if !others.is_empty() {
+        text.push_str(&emit_patch_fragment(&Yaml::Array(others.clone()), path)?);
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+    }
+    let bytes = finish_patch(&text, path)?;
+
+    // The regenerated document must carry every user entry with its original
+    // semantic content; a mismatch means the emitter corrupted something, so
+    // tcamp refuses loudly instead of writing broken content.
+    let surviving = load_patch(&text, path)?;
+    let kept: Vec<&Yaml> = surviving
+        .iter()
+        .filter(|entry| entry_id_of(entry).is_none_or(|id| !OWNED_ENTRY_IDS.contains(&id)))
+        .collect();
+    if kept.len() != others.len()
+        || !kept
+            .iter()
+            .zip(&others)
+            .all(|(entry, original)| semantic_eq(entry, original))
+    {
+        return Err(TcampError::io(
+            format!(
+                "tcamp could not re-serialize the user entries of {}; this is a tcamp bug, please report it",
+                path.display()
+            ),
+            "the file was not modified; the current entries are still in place",
+        ));
+    }
+    Ok(bytes)
+}
+
+/// Re-serialize parsed YAML as block-style YAML; the emitter's `---` prolog
+/// is dropped so the fragment concatenates cleanly.
+fn emit_patch_fragment(value: &Yaml, path: &Path) -> Result<String, TcampError> {
+    let mut output = String::new();
+    let mut emitter = YamlEmitter::new(&mut output);
+    emitter.dump(value).map_err(|error| {
+        TcampError::io(
+            format!(
+                "tcamp could not re-serialize cordis.patch.yml at {}; this is a tcamp bug, please report it ({error})",
+                path.display()
+            ),
+            "the file was not modified; the current entries are still in place",
+        )
+    })?;
+    Ok(output
+        .strip_prefix("---\n")
+        .map(str::to_string)
+        .unwrap_or(output))
 }
 
 /// The produced document must itself be a valid patch list; failure here
@@ -623,9 +802,9 @@ fn is_top_level_item(line: &str) -> bool {
 }
 
 /// `- id: <x>` with `id` as the item's first key; quotes on the value are
-/// tolerated. The spec's writer rule is "append when not found", so an entry
-/// whose first key is not `id` is not located here and gains a duplicate
-/// until the follow-up ticket's reformat path handles such layouts.
+/// tolerated. Entries whose first key is not `id`, or flow-style items, are
+/// not located here; the whole-file regeneration fallback handles such
+/// layouts.
 fn first_key_id(line: &str) -> Option<&str> {
     let rest = line.strip_prefix('-')?.trim_start();
     let value = rest.strip_prefix("id:")?;
@@ -730,6 +909,146 @@ fn new_patch(base_url: &str, model: &str) -> String {
     text
 }
 
+/// Parses the canonical lines of one owned entry into its YAML form.
+fn parse_owned_entry(text: &str) -> Yaml {
+    let parsed = YamlLoader::load_from_str(text).expect("canonical entry text is valid YAML");
+    match parsed.into_iter().next() {
+        Some(Yaml::Array(entries)) => entries
+            .into_iter()
+            .next()
+            .expect("the entry is the one item"),
+        _ => unreachable!("canonical entry text is a one-item list"),
+    }
+}
+
+/// The desired state of both owned entries as parsed YAML, built from the
+/// same canonical lines the writer emits.
+fn desired_owned_entries(base_url: &str, model: &str) -> [(&'static str, Yaml); 2] {
+    [
+        (
+            LLM_ENTRY_ID,
+            parse_owned_entry(&llm_entry_lines(base_url).join("\n")),
+        ),
+        (
+            DEFAULT_MODEL_ENTRY_ID,
+            parse_owned_entry(&default_model_entry_lines(model).join("\n")),
+        ),
+    ]
+}
+
+/// The entry's `id` value when the entry is a mapping.
+fn entry_id_of(entry: &Yaml) -> Option<&str> {
+    entry
+        .as_hash()?
+        .get(&Yaml::String("id".to_string()))?
+        .as_str()
+}
+
+/// The parsed entry with the given `id`, if any.
+fn entry_by_id<'a>(parsed: &'a [Yaml], id: &str) -> Option<&'a Yaml> {
+    parsed.iter().find(|entry| entry_id_of(entry) == Some(id))
+}
+
+/// The decorative `name:` key dsh's config-editor adds next to `id:`. Only
+/// the entry-level key is ignored; the models' display names inside the
+/// provider config stay part of the desired state.
+fn without_name(entry: &Yaml) -> Yaml {
+    let mut clone = entry.clone();
+    if let Yaml::Hash(hash) = &mut clone {
+        hash.remove(&Yaml::String("name".to_string()));
+    }
+    clone
+}
+
+/// The provider's `baseURL` is connection-scoped: desired state tracks the
+/// active connection, so it never participates in drift judgments (status and
+/// doctor do not compare it either).
+fn without_base_url(entry: &Yaml) -> Yaml {
+    let mut clone = entry.clone();
+    if let Yaml::Hash(entry_map) = &mut clone {
+        if let Some(Yaml::Hash(config)) = entry_map.get_mut(&Yaml::String("config".to_string())) {
+            if let Some(Yaml::Hash(providers)) =
+                config.get_mut(&Yaml::String("providers".to_string()))
+            {
+                if let Some(Yaml::Hash(provider)) =
+                    providers.get_mut(&Yaml::String(PROVIDER_ID.to_string()))
+                {
+                    provider.remove(&Yaml::String("baseURL".to_string()));
+                }
+            }
+        }
+    }
+    clone
+}
+
+/// Structural YAML equality: mappings compare order-insensitively by key,
+/// sequences compare in order, scalars compare by parsed value.
+fn semantic_eq(left: &Yaml, right: &Yaml) -> bool {
+    match (left, right) {
+        (Yaml::Array(xs), Yaml::Array(ys)) => {
+            xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| semantic_eq(x, y))
+        }
+        (Yaml::Hash(xs), Yaml::Hash(ys)) => {
+            xs.len() == ys.len()
+                && xs
+                    .iter()
+                    .all(|(key, value)| ys.get(key).is_some_and(|other| semantic_eq(value, other)))
+        }
+        _ => left == right,
+    }
+}
+
+/// Whether the parsed document already carries both owned entries exactly in
+/// the desired state (modulo the decorative `name:` keys), including the
+/// connection's Base URL. Such a file is converged: nothing is rewritten.
+fn entries_equal_desired(parsed: &[Yaml], base_url: &str, model: &str) -> bool {
+    desired_owned_entries(base_url, model)
+        .into_iter()
+        .all(|(id, desired)| {
+            entry_by_id(parsed, id)
+                .is_some_and(|actual| semantic_eq(&without_name(actual), &desired))
+        })
+}
+
+/// The semantic-drift judgment shared by configure, doctor, and uninstall:
+/// configure compares the file against both the state tcamp last wrote (the
+/// manifest's recorded selection) and the desired state of the current run,
+/// while doctor and uninstall call the same function for the recorded state.
+/// The two owned entries have drifted when their content deviates from the
+/// desired state written for `model`. The decorative `name:` keys and the
+/// connection-scoped `baseURL` are ignored; entries and comments elsewhere
+/// in the file never count.
+pub fn semantic_drift(
+    existing: Option<&[u8]>,
+    path: &Path,
+    model: &str,
+) -> Result<bool, TcampError> {
+    let Some(text) = decode_patch(existing, path)? else {
+        return Ok(false);
+    };
+    let parsed = load_patch(text, path)?;
+    if parsed.is_empty() {
+        return Ok(false);
+    }
+    Ok(drifted_entries(&parsed, model))
+}
+
+/// Whether either owned entry deviates from the desired state for `model`.
+/// An entry tcamp wrote that has gone missing counts as drifted too. The
+/// connection-scoped `baseURL` is stripped from both sides, so switching
+/// connections never reads as an external edit.
+fn drifted_entries(parsed: &[Yaml], model: &str) -> bool {
+    desired_owned_entries("", model)
+        .into_iter()
+        .any(|(id, desired)| {
+            let desired = without_base_url(&desired);
+            match entry_by_id(parsed, id) {
+                None => true,
+                Some(actual) => !semantic_eq(&without_base_url(&without_name(actual)), &desired),
+            }
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -825,6 +1144,171 @@ mod tests {
             text,
             "the second run is byte-identical"
         );
+    }
+
+    #[test]
+    fn a_decorative_name_key_is_not_drift_and_converges_to_a_noop() {
+        let canonical = new_patch(BASE, DEFAULT_MODEL);
+        let decorated = canonical
+            .replacen(
+                "- id: llm-pi-ai\n",
+                "- id: llm-pi-ai\n  name: Tokencamp provider\n",
+                1,
+            )
+            .replacen(
+                "- id: agent-default-model\n",
+                "- id: agent-default-model\n  name: Default model\n",
+                1,
+            );
+        let parsed = load_patch(&decorated, Path::new("p")).expect("parses");
+
+        assert!(
+            !semantic_drift(Some(decorated.as_bytes()), Path::new("p"), DEFAULT_MODEL)
+                .expect("drift judgment"),
+            "the decorative name keys are not drift"
+        );
+        assert!(
+            entries_equal_desired(&parsed, BASE, DEFAULT_MODEL),
+            "the decorated file is converged"
+        );
+        let merged = merge_patch(
+            Some(decorated.as_bytes()),
+            Path::new("p"),
+            BASE,
+            DEFAULT_MODEL,
+        )
+        .expect("merge succeeds");
+        assert_eq!(
+            String::from_utf8(merged).expect("UTF-8"),
+            decorated,
+            "the decorated file is returned byte-for-byte"
+        );
+    }
+
+    #[test]
+    fn drift_judgments_match_the_desired_state_semantically() {
+        let path = Path::new("p");
+        let make = |text: &str| load_patch(text, path).expect("fixture parses");
+
+        // A changed default model drifts against that model's desired state.
+        let changed = make(&new_patch(BASE, "zhipu/glm-5.3"));
+        assert!(drifted_entries(&changed, DEFAULT_MODEL));
+        assert!(!drifted_entries(&changed, "zhipu/glm-5.3"));
+
+        // A user provider or literal apiKey inside the owned entry drifts.
+        let polluted = make(&new_patch(BASE, DEFAULT_MODEL).replacen(
+            "        apiKeyEnv: TOKENCAMP_API_KEY\n",
+            "        apiKeyEnv: TOKENCAMP_API_KEY\n        apiKey: sk-handwrote0123456789\n",
+            1,
+        ));
+        assert!(drifted_entries(&polluted, DEFAULT_MODEL));
+
+        // A missing owned entry drifts; entries and comments elsewhere do not.
+        let without_default = make(
+            "- id: llm-pi-ai\n  config:\n    providers:\n      tokencamp:\n        api: openai-completions\n# user comment\n- id: mine\n  config:\n    custom: true\n",
+        );
+        assert!(drifted_entries(&without_default, DEFAULT_MODEL));
+
+        let with_user_entry = make(&format!(
+            "# user comment\n- id: mine\n  config:\n    custom: true\n{}",
+            new_patch(BASE, DEFAULT_MODEL)
+        ));
+        assert!(!drifted_entries(&with_user_entry, DEFAULT_MODEL));
+
+        // The connection-scoped baseURL never participates in the judgment.
+        let other_url = make(&new_patch("https://selfhosted.example.com", DEFAULT_MODEL));
+        assert!(!drifted_entries(&other_url, DEFAULT_MODEL));
+
+        // Key order and entry order are semantic-equal.
+        let llm_part = new_patch(BASE, DEFAULT_MODEL)
+            .split_once("- id: agent-default-model")
+            .expect("canonical layout")
+            .0
+            .to_string();
+        let reordered = make(&format!(
+            "- config:\n    provider: tokencamp\n    model: deepseek/deepseek-v4.1-flash\n  id: agent-default-model\n{llm_part}"
+        ));
+        assert!(!drifted_entries(&reordered, DEFAULT_MODEL));
+    }
+
+    #[test]
+    fn unexpected_layouts_are_regenerated_with_user_entries_kept() {
+        let path = Path::new("cordis.patch.yml");
+        let cases = [
+            // `id` not the first key.
+            "- config:\n    providers:\n      tokencamp:\n        api: openai-completions\n  id: llm-pi-ai\n- id: mine\n  config:\n    custom: true\n",
+            // Flow-style entries.
+            "- {id: llm-pi-ai, config: {providers: {tokencamp: {api: openai-completions}}}}\n- id: mine\n  config:\n    custom: true\n",
+            // A whole flow-style document (no line-located items at all).
+            "[{id: mine, config: {custom: true}}, {id: llm-pi-ai, config: {providers: {tokencamp: {api: openai-completions}}}}]\n",
+            // Duplicate managed entries.
+            "- id: llm-pi-ai\n  config:\n    stale: true\n- id: llm-pi-ai\n  config:\n    stale: true\n- id: mine\n  config:\n    custom: true\n",
+        ];
+        for layout in cases {
+            let parsed = load_patch(layout, path).expect("fixture parses");
+            assert!(
+                !layout_locates_entries(layout, &parsed),
+                "the layout is not surgically locatable: {layout}"
+            );
+
+            let regenerated =
+                regenerate_patch(&parsed, path, BASE, DEFAULT_MODEL).expect("regenerates");
+            let text = String::from_utf8(regenerated).expect("UTF-8");
+            let result = load_patch(&text, path).expect("the result is a valid patch list");
+            let ids: Vec<&str> = result.iter().filter_map(entry_id_of).collect();
+            assert_eq!(
+                ids,
+                vec!["llm-pi-ai", "agent-default-model", "mine"],
+                "owned entries dedup onto the canonical pair and the user entry survives: {text}"
+            );
+            let mine = result
+                .iter()
+                .find(|entry| entry_id_of(entry) == Some("mine"))
+                .expect("the user entry");
+            assert_eq!(
+                mine["config"]["custom"].as_bool(),
+                Some(true),
+                "user content survives semantically: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn regeneration_preserves_tricky_user_values() {
+        let path = Path::new("cordis.patch.yml");
+        let layout = "- id: llm-pi-ai\n  config:\n    stale: true\n- id: mine\n  config:\n    flag: \"true\"\n    count: \"123\"\n    empty: \"\"\n    flag_real: true\n    count_real: 123\n    note: 'a: b'\n    list: [1, two, {deep: real}]\n";
+        let parsed = load_patch(layout, path).expect("fixture parses");
+        let regenerated =
+            regenerate_patch(&parsed, path, BASE, DEFAULT_MODEL).expect("regenerates");
+        let text = String::from_utf8(regenerated).expect("UTF-8");
+        let result = load_patch(&text, path).expect("valid patch list");
+
+        let original_mine = parsed
+            .iter()
+            .find(|entry| entry_id_of(entry) == Some("mine"))
+            .expect("original user entry");
+        let regenerated_mine = result
+            .iter()
+            .find(|entry| entry_id_of(entry) == Some("mine"))
+            .expect("regenerated user entry");
+        assert!(
+            semantic_eq(regenerated_mine, original_mine),
+            "every value round-trips with its original type: {text}"
+        );
+    }
+
+    #[test]
+    fn an_expected_layout_passes_the_locator() {
+        let path = Path::new("cordis.patch.yml");
+        let canonical = new_patch(BASE, DEFAULT_MODEL);
+        let parsed = load_patch(&canonical, path).expect("parses");
+        assert!(layout_locates_entries(&canonical, &parsed));
+
+        // An owned entry that went missing is not a layout problem: the
+        // surgical path re-appends it.
+        let missing = "- id: llm-pi-ai\n  config:\n    providers:\n      tokencamp:\n        api: openai-completions\n";
+        let parsed = load_patch(missing, path).expect("parses");
+        assert!(layout_locates_entries(missing, &parsed));
     }
 
     #[test]
