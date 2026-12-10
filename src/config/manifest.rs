@@ -153,6 +153,18 @@ impl Manifest {
     }
 }
 
+/// Whether tcamp's manifest manages the config target at `configured`: the
+/// lookup key is the resolved absolute path, exactly how [`Manifest::save`]
+/// records entries. Ownership queries belong here so callers never re-derive
+/// manifest keys.
+pub fn is_managed(configured: &Path) -> Result<bool, TcampError> {
+    let key = config_fs::resolve_target(configured)?
+        .path
+        .display()
+        .to_string();
+    Ok(Manifest::load()?.targets.contains_key(&key))
+}
+
 fn parse_entry(path: &Path, target: &str, table: &Table) -> Result<ManifestEntry, TcampError> {
     let harness = table
         .get("harness")

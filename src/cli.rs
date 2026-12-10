@@ -724,10 +724,10 @@ trait ConfigureFlow {
     }
 
     /// Whether [`ConfigureFlow::launch_gates`] runs in this mode. For every
-    /// harness but dsh that is launches only; dsh also gates the skeleton
-    /// generation it performs when its harness profile directory is missing,
-    /// so `--no-launch` with a missing directory still requires the binary
-    /// and the Node floor before any write.
+    /// harness but dsh, gates run for launches only; dsh also gates the
+    /// skeleton generation it performs when its harness profile directory is
+    /// missing, so `--no-launch` with a missing directory still requires the
+    /// binary and the Node floor before any write.
     fn runs_launch_gates(&self, args: &HarnessArgs) -> bool {
         !args.no_launch
     }
@@ -1226,6 +1226,18 @@ struct DshFlow {
     skeleton_generated: bool,
 }
 
+impl DshFlow {
+    /// The dsh skeleton only ever runs against a missing profile directory.
+    fn profile_missing(&self) -> bool {
+        !self
+            .paths
+            .as_ref()
+            .expect("paths resolved")
+            .profile
+            .is_dir()
+    }
+}
+
 impl ConfigureFlow for DshFlow {
     fn harness(&self) -> Harness {
         Harness::Dsh
@@ -1273,13 +1285,7 @@ impl ConfigureFlow for DshFlow {
     fn runs_launch_gates(&self, args: &HarnessArgs) -> bool {
         // A launch, or a skeleton generation: both call dsh, so both need
         // the binary, the Node floor, and the version whitelist first.
-        !args.no_launch
-            || !self
-                .paths
-                .as_ref()
-                .expect("paths resolved")
-                .profile
-                .is_dir()
+        !args.no_launch || self.profile_missing()
     }
 
     fn prepare_skeleton(
@@ -1289,7 +1295,7 @@ impl ConfigureFlow for DshFlow {
         warnings: &mut Vec<Warning>,
     ) -> Result<Vec<ChangeReport>, TcampError> {
         let paths = self.paths.as_ref().expect("paths resolved").clone();
-        if paths.profile.is_dir() {
+        if !self.profile_missing() {
             return Ok(Vec::new());
         }
         if args.dry_run {
@@ -1305,11 +1311,7 @@ impl ConfigureFlow for DshFlow {
                 diff: String::new(),
             }]);
         }
-        let binary = self
-            .binary
-            .as_ref()
-            .expect("the launch gates resolved the dsh binary")
-            .clone();
+        let binary = dsh::require_binary(&paths)?;
         dsh::generate_skeleton(&paths, &binary, warnings)?;
         self.skeleton_generated = true;
         Ok(Vec::new())

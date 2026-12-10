@@ -905,6 +905,33 @@ fn a_deleted_harness_profile_is_rebuilt_with_a_recreation_warning() {
 }
 
 #[test]
+fn a_deleted_patch_in_an_existing_profile_is_recreated_by_tcamp() {
+    let env = TestEnv::new();
+    env.create_web_profile();
+    let server = model_server();
+    env.login(&server.url(""), KEY);
+    adopt(&env, &[]);
+    fs::remove_file(env.dsh_patch_path()).expect("the user deletes only the patch");
+
+    // Only the patch file vanished, so the profile directory still exists:
+    // no skeleton runs and tcamp creates the file itself.
+    let output = configure_dsh(&env, &[]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let entries = parse_patch(&env);
+    assert_eq!(entries.len(), 2, "the two managed entries are written");
+    let err = stderr(&output);
+    assert!(
+        !err.contains("[profile_recreated]"),
+        "the profile directory was never missing: {err}"
+    );
+    let manifest = fs::read_to_string(manifest_path(&env)).expect("manifest");
+    assert!(
+        manifest.contains("created_file = true"),
+        "tcamp created the patch file itself: {manifest}"
+    );
+}
+
+#[test]
 fn a_failing_skeleton_command_is_an_io_error_without_writes() {
     let env = TestEnv::new();
     let server = model_server();
@@ -916,9 +943,13 @@ fn a_failing_skeleton_command_is_an_io_error_without_writes() {
     assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
     let err = stderr(&output);
     assert!(err.contains("[io]"), "{err}");
-    assert!(err.contains("exited with code 3"), "{err}");
     assert!(
-        err.contains("dsh --profile tokencamp --from-default-profile web --dump-config"),
+        err.contains("dsh failed to create the harness profile"),
+        "{err}"
+    );
+    assert!(err.contains("(exit status 3)"), "{err}");
+    assert!(
+        err.contains("run 'dsh --profile tokencamp --from-default-profile web --dump-config' manually to see the error"),
         "the hint gives the manually runnable command: {err}"
     );
     assert!(
@@ -939,13 +970,16 @@ fn dry_run_with_a_missing_profile_reports_a_dsh_generated_skeleton() {
     let output = run(&env, &["dsh", "--dry-run"]);
     assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
     let err = stderr(&output);
-    assert!(
-        err.contains(&format!(
-            "Harness profile: {} (would be created by dsh)",
-            env.dsh_profile_dir().display()
-        )),
-        "{err}"
+    let skeleton_line = format!(
+        "Harness profile: {} (would be created by dsh)",
+        env.dsh_profile_dir().display()
     );
+    // The notice is exactly one full line, whatever else stderr carries.
+    let skeleton_lines: Vec<&str> = err
+        .lines()
+        .filter(|line| line.starts_with("Harness profile: "))
+        .collect();
+    assert_eq!(skeleton_lines, vec![skeleton_line.as_str()], "{err}");
     assert!(err.contains("no files written"), "{err}");
     let diff = stdout(&output);
     assert!(diff.contains("+- id: llm-pi-ai"), "the patch diff: {diff}");

@@ -180,30 +180,27 @@ pub fn generate_skeleton(
     binary: &Path,
     warnings: &mut Vec<Warning>,
 ) -> Result<(), TcampError> {
-    let hint = format!(
-        "run `{}` manually to generate the harness profile, then re-run tcamp dsh",
-        skeleton_command(),
-    );
+    let hint = format!("run '{}' manually to see the error", skeleton_command(),);
     let output = Command::new(binary)
         .args(SKELETON_ARGS)
         .output()
         .map_err(|error| {
             TcampError::io(
                 format!(
-                    "could not run dsh to generate the harness profile skeleton at {}: {error}",
+                    "dsh failed to create the harness profile {}: {error}",
                     paths.profile.display()
                 ),
                 hint.clone(),
             )
         })?;
     if !output.status.success() {
-        let detail = match output.status.code() {
-            Some(code) => format!("exited with code {code}"),
-            None => "was terminated by a signal".to_string(),
+        let status = match output.status.code() {
+            Some(code) => format!("exit status {code}"),
+            None => "exit status unknown (terminated by a signal)".to_string(),
         };
         return Err(TcampError::io(
             format!(
-                "dsh {detail} while generating the harness profile skeleton at {}",
+                "dsh failed to create the harness profile {} ({status})",
                 paths.profile.display()
             ),
             hint,
@@ -212,18 +209,11 @@ pub fn generate_skeleton(
 
     // A manifest entry for a vanished profile means the user deleted it
     // behind tcamp's back; the skeleton run just recreated it.
-    let key = crate::config::fs::resolve_target(&paths.patch)?
-        .path
-        .display()
-        .to_string();
-    let managed = crate::config::manifest::Manifest::load()?
-        .targets
-        .contains_key(&key);
-    if managed {
+    if crate::config::manifest::is_managed(&paths.patch)? {
         warnings.push(Warning::new(
             "profile_recreated",
             format!(
-                "the dsh harness profile {} had been deleted; dsh regenerated the skeleton and tcamp rewrote the managed entries",
+                "the dsh harness profile {} was missing; it was recreated from the web template",
                 paths.profile.display()
             ),
         ));
