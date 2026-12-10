@@ -47,6 +47,10 @@ pub struct Removal {
     pub warning_code: Option<&'static str>,
     pub contents: Option<Vec<u8>>,
     pub remove_entry: bool,
+    /// The path a `delete` removes: usually `None` (the resolved target file
+    /// itself); dsh's `--force` points it at the whole harness profile
+    /// directory while the target stays the patch inside it.
+    pub delete_path: Option<PathBuf>,
 }
 
 impl Removal {
@@ -58,6 +62,7 @@ impl Removal {
             warning_code: None,
             contents: None,
             remove_entry: true,
+            delete_path: None,
         }
     }
 
@@ -69,6 +74,7 @@ impl Removal {
             warning_code: None,
             contents: Some(contents),
             remove_entry: true,
+            delete_path: None,
         }
     }
 
@@ -84,6 +90,7 @@ impl Removal {
             warning_code: Some(warning_code),
             contents: None,
             remove_entry: false,
+            delete_path: None,
         }
     }
 
@@ -95,6 +102,7 @@ impl Removal {
             warning_code: None,
             contents: None,
             remove_entry: false,
+            delete_path: None,
         }
     }
 }
@@ -111,6 +119,7 @@ struct TargetPlan {
     expected: Option<Vec<u8>>,
     desired: Option<Vec<u8>>,
     remove_entry: bool,
+    delete_path: Option<PathBuf>,
     entry_backups: Vec<String>,
 }
 
@@ -147,6 +156,16 @@ pub fn run(args: UninstallArgs, json: bool) -> Result<(), TcampError> {
         }
     }
     let credentials = crate::credentials::credentials_path()?;
+    // dsh's never-touch boundary gets its own human notes: the sessions root
+    // is always kept, and the harness profile is kept unless --force deletes
+    // it (the contents guard refuses earlier when it holds user files).
+    let dsh_notes = if harnesses.contains(&Harness::Dsh) {
+        dsh::paths()
+            .ok()
+            .map(|paths| (paths.home.join("sessions"), paths.profile))
+    } else {
+        None
+    };
     let has_writes = plans
         .iter()
         .any(|plan| plan.targets.iter().any(|target| target.action.writes()));
@@ -187,7 +206,14 @@ pub fn run(args: UninstallArgs, json: bool) -> Result<(), TcampError> {
 
     if args.dry_run {
         if !json {
-            print_notes(&credentials, &backups);
+            print_notes(
+                &credentials,
+                &backups,
+                dsh_notes
+                    .as_ref()
+                    .map(|(sessions, profile)| (sessions.as_path(), profile.as_path())),
+                args.force,
+            );
         }
         if !failures.is_empty() {
             return Err(failures.remove(0).1);
@@ -243,7 +269,14 @@ pub fn run(args: UninstallArgs, json: bool) -> Result<(), TcampError> {
     }
 
     if !json {
-        print_notes(&credentials, &backups);
+        print_notes(
+            &credentials,
+            &backups,
+            dsh_notes
+                .as_ref()
+                .map(|(sessions, profile)| (sessions.as_path(), profile.as_path())),
+            args.force,
+        );
     }
 
     if !failures.is_empty() {
@@ -363,7 +396,17 @@ fn plan_harness(
             }
             Harness::Pi => pi::plan_removal(&path, &existing, entry, force),
             Harness::Kimi => kimi::plan_removal(&path, &existing, entry, force),
-            Harness::Dsh => Ok(dsh::plan_removal(&existing, entry)),
+            Harness::Dsh => {
+                if force {
+                    // A refused --force delete changes nothing at all — not
+                    // even the managed entries — so the guard's refusal is a
+                    // hard stop for the uninstall, not a per-target failure.
+                    dsh::check_force_delete(
+                        path.parent().expect("the patch lives inside the profile"),
+                    )?;
+                }
+                dsh::plan_removal(&path, &existing, entry, force)
+            }
         };
         let removal = match removal {
             Ok(removal) => removal,
@@ -393,6 +436,7 @@ fn plan_harness(
             expected: existing.contents.clone(),
             desired: removal.contents,
             remove_entry,
+            delete_path: removal.delete_path,
             entry_backups: entry.map(|entry| entry.backups.clone()).unwrap_or_default(),
         });
     }
@@ -449,15 +493,42 @@ fn apply_target(plan: &TargetPlan) -> Result<Option<PathBuf>, TcampError> {
                     "remove the entries manually or replace the symlink with a regular file",
                 ));
             }
-            fs::remove_file(&current.resolved.path).map_err(|error| {
-                TcampError::io(
-                    format!(
-                        "failed to remove the config target {}: {error}",
-                        current.resolved.path.display()
-                    ),
-                    "check the file permissions and try again",
-                )
-            })?;
+            match &plan.delete_path {
+                Some(directory) => {
+                    if std::fs::symlink_metadata(directory)
+                        .map(|metadata| metadata.file_type().is_symlink())
+                        .unwrap_or(false)
+                    {
+                        return Err(TcampError::io(
+                            format!(
+                                "refusing to delete the symlinked dsh harness profile {}",
+                                directory.display()
+                            ),
+                            "remove the harness profile yourself, or point tcamp at a regular directory",
+                        ));
+                    }
+                    fs::remove_dir_all(directory).map_err(|error| {
+                        TcampError::io(
+                            format!(
+                                "failed to remove the dsh harness profile {}: {error}",
+                                directory.display()
+                            ),
+                            "check the directory permissions and try again",
+                        )
+                    })?;
+                }
+                None => {
+                    fs::remove_file(&current.resolved.path).map_err(|error| {
+                        TcampError::io(
+                            format!(
+                                "failed to remove the config target {}: {error}",
+                                current.resolved.path.display()
+                            ),
+                            "check the file permissions and try again",
+                        )
+                    })?;
+                }
+            }
         }
         Action::Rewrite => {
             let desired = plan.desired.as_deref().ok_or_else(|| {
@@ -492,7 +563,14 @@ fn print_plan(plans: &[HarnessPlan]) {
             println!("  {}", plan.harness.id());
             for target in &plan.targets {
                 match target.action {
-                    Action::Delete => println!("    delete {}", target.path.display()),
+                    Action::Delete => println!(
+                        "    delete {}",
+                        target
+                            .delete_path
+                            .as_ref()
+                            .unwrap_or(&target.path)
+                            .display()
+                    ),
                     Action::Rewrite => println!(
                         "    remove {} from {}",
                         target.detail,
@@ -517,7 +595,12 @@ fn print_plan(plans: &[HarnessPlan]) {
     }
 }
 
-fn print_notes(credentials: &Path, backups: &BTreeSet<String>) {
+fn print_notes(
+    credentials: &Path,
+    backups: &BTreeSet<String>,
+    dsh_notes: Option<(&Path, &Path)>,
+    force: bool,
+) {
     println!();
     println!(
         "Credentials: {} (kept; remove with `{CREDENTIALS_COMMAND}`)",
@@ -531,6 +614,15 @@ fn print_notes(credentials: &Path, backups: &BTreeSet<String>) {
         }
     }
     println!("Binary: not removed; delete it with `{BINARY_COMMAND}`");
+    if let Some((sessions, profile)) = dsh_notes {
+        println!("Sessions: {} (kept)", sessions.display());
+        if !force && profile.is_dir() {
+            println!(
+                "Harness profile: {} (kept; re-run with --force to delete it)",
+                profile.display()
+            );
+        }
+    }
 }
 
 fn harness_reports(plans: &[HarnessPlan]) -> BTreeMap<String, HarnessReport> {
@@ -544,7 +636,12 @@ fn harness_reports(plans: &[HarnessPlan]) -> BTreeMap<String, HarnessReport> {
                         .targets
                         .iter()
                         .map(|target| TargetReport {
-                            path: target.path.display().to_string(),
+                            path: target
+                                .delete_path
+                                .as_ref()
+                                .unwrap_or(&target.path)
+                                .display()
+                                .to_string(),
                             action: target.action.as_str(),
                             detail: target.detail.clone(),
                             reason: target.reason.clone(),

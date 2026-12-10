@@ -1763,28 +1763,6 @@ fn doctor_accepts_dsh_and_applies_the_whitelist_and_node_checks() {
 }
 
 #[test]
-fn uninstall_accepts_the_dsh_name_and_keeps_the_profile() {
-    let env = TestEnv::new();
-    env.create_web_profile();
-    let server = model_server();
-    env.login(&server.url(""), KEY);
-    adopt(&env, &[]);
-
-    let output = run(&env, &["uninstall", "--harness", "dsh", "--yes"]);
-    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
-    let patch = fs::read_to_string(env.dsh_patch_path()).expect("patch kept");
-    assert!(
-        patch.contains("llm-pi-ai"),
-        "entries stay in place: {patch}"
-    );
-    let manifest = fs::read_to_string(manifest_path(&env)).expect("manifest kept");
-    assert!(
-        manifest.contains("harness = \"dsh\""),
-        "the manifest entry stays until the full uninstall ships: {manifest}"
-    );
-}
-
-#[test]
 fn bare_uninstall_reports_no_managed_dsh_configuration() {
     let env = TestEnv::new();
     env.create_web_profile();
@@ -1795,5 +1773,10 @@ fn bare_uninstall_reports_no_managed_dsh_configuration() {
         fs::read_to_string(env.dsh_patch_path()).unwrap(),
         "[]\n",
         "the generated patch stays untouched"
+    );
+    let manifest = fs::read_to_string(manifest_path(&env)).unwrap_or_default();
+    assert!(
+        !manifest.contains("harness = \"dsh\""),
+        "an unowned profile gains no manifest entry: {manifest}"
     );
 }

@@ -558,29 +558,285 @@ fn carries_tokencamp_provider(entry: &Yaml) -> bool {
         .is_some()
 }
 
-/// Interim uninstall plan: the full dsh removal contract ships with the
-/// follow-up ticket; `--harness dsh` is accepted and the harness profile is
-/// kept untouched.
+/// The uninstall plan for the dsh target: by default only the two managed
+/// entries are stripped from `cordis.patch.yml` (the patch file, the
+/// generated files and all user content stay); a drifted or unmanaged patch
+/// is kept until `--force`, which deletes the whole harness profile directory
+/// once [`check_force_delete`] passed.
 pub fn plan_removal(
+    path: &Path,
     existing: &crate::config::TargetContents,
     entry: Option<&ManifestEntry>,
-) -> crate::uninstall::Removal {
+    force: bool,
+) -> Result<crate::uninstall::Removal, TcampError> {
     use crate::uninstall::{Action, Removal};
 
-    if entry.is_none() && existing.contents.is_none() {
-        return Removal::nothing("the tokencamp entries", "cordis.patch.yml does not exist");
+    let detail = "the tokencamp entries";
+    let profile = path
+        .parent()
+        .map(Path::to_path_buf)
+        .expect("the patch lives inside the harness profile");
+
+    // `--force` deletes the whole harness profile directory; its contents
+    // guard ran in the uninstall planner, so nothing here parses the patch.
+    // The patch itself may already be gone while the directory survives.
+    if force {
+        if !profile.is_dir() {
+            return Ok(Removal::nothing(
+                detail,
+                "the harness profile directory does not exist",
+            ));
+        }
+        return Ok(Removal {
+            action: Action::Delete,
+            detail: "the harness profile directory".to_string(),
+            reason: None,
+            warning_code: None,
+            contents: None,
+            remove_entry: true,
+            delete_path: Some(profile),
+        });
     }
-    Removal {
-        action: Action::Keep,
-        detail: "the tokencamp entries".to_string(),
-        reason: Some(
-            "dsh uninstall is delivered by a later release; the tokencamp entries stay in place"
+
+    let Some(contents) = existing.contents.as_deref() else {
+        return Ok(Removal::nothing(detail, "cordis.patch.yml does not exist"));
+    };
+
+    // A blank patch carries none of tcamp's entries; blank bytes read as
+    // `None` just like a missing file.
+    let Some(text) = decode_patch(Some(contents), path)? else {
+        return Ok(Removal::nothing(detail, "cordis.patch.yml is empty"));
+    };
+    let parsed = load_patch(text, path)?;
+    let managed_present = OWNED_ENTRY_IDS
+        .iter()
+        .any(|id| entry_by_id(&parsed, id).is_some());
+    if !managed_present {
+        return Ok(Removal::nothing(
+            detail,
+            "cordis.patch.yml has no tokencamp entries",
+        ));
+    }
+
+    // Without the manifest entry tcamp cannot tell its bytes from the user's:
+    // the entries stay until --force deletes the directory they live in.
+    let Some(entry) = entry.filter(|entry| owned_entry(Some(entry))) else {
+        return Ok(Removal::keep(
+            detail,
+            "config_conflict",
+            "cordis.patch.yml carries the tokencamp entries but is not recorded as managed by tcamp; re-run with --force to delete the harness profile directory",
+        ));
+    };
+
+    // Drift is judged against the selection tcamp last wrote; uninstall has
+    // no --model of its own, so only the recorded baseline counts.
+    let baseline = entry
+        .model_ids
+        .first()
+        .map(String::as_str)
+        .unwrap_or(DEFAULT_MODEL);
+    if semantic_drift(Some(contents), path, baseline)? {
+        return Ok(Removal::keep(
+            detail,
+            "config_drift",
+            "cordis.patch.yml was changed outside tcamp; re-run with --force to delete the harness profile directory",
+        ));
+    }
+
+    let (desired, regenerated) = strip_managed_entries(contents, path)?;
+    let mut removal = Removal::rewrite(detail, desired);
+    if regenerated {
+        removal.warning_code = Some("patch_reformatted");
+        removal.reason = Some(
+            "cordis.patch.yml is not in the expected layout; tcamp regenerated the whole file without the tokencamp entries (backup kept)"
                 .to_string(),
-        ),
-        warning_code: None,
-        contents: None,
-        remove_entry: false,
+        );
     }
+    Ok(removal)
+}
+
+/// The four files dsh's web template generates inside a harness profile. A
+/// `--force` uninstall may delete the directory only when these are the only
+/// entries in it; every other entry (user files, `node_modules`,
+/// `pnpm-lock.yaml`, ...) refuses the delete unchanged.
+const GENERATED_FILES: [&str; 4] = [
+    "package.json",
+    "cordis.yml",
+    "pnpm-workspace.yaml",
+    "cordis.patch.yml",
+];
+
+/// The `--force` deletion guard: refuse with the foreign entry names when the
+/// harness profile directory holds anything tcamp did not generate. A missing
+/// directory has nothing to guard. Called before any planning so a refusal
+/// leaves the harness profile completely untouched.
+pub fn check_force_delete(profile: &Path) -> Result<(), TcampError> {
+    let read_dir = match fs::read_dir(profile) {
+        Ok(read_dir) => read_dir,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(TcampError::io(
+                format!(
+                    "failed to inspect the dsh harness profile {}: {error}",
+                    profile.display()
+                ),
+                "check the directory permissions and try again",
+            ));
+        }
+    };
+    let mut foreign: Vec<String> = read_dir
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            (!GENERATED_FILES.contains(&name.as_str())).then_some(name)
+        })
+        .collect();
+    foreign.sort();
+    if foreign.is_empty() {
+        return Ok(());
+    }
+    Err(TcampError::config_conflict(
+        format!(
+            "the dsh harness profile {} contains files tcamp did not generate: {}; refusing to delete it",
+            profile.display(),
+            foreign.join(", ")
+        ),
+        "remove them yourself, or re-run without --force to remove only the tokencamp entries",
+    ))
+}
+
+/// The patch with both managed entries removed and every other byte kept: the
+/// inverse of [`merge_patch`]'s in-place replacement. Top-level items are
+/// located line-wise in document order and spliced out from the bottom up;
+/// the result is re-validated (still a patch list, managed ids gone, every
+/// user entry semantically intact). A layout the splice cannot trust falls
+/// back to regenerating the document without the managed entries; the boolean
+/// says whether that happened so the caller can raise `patch_reformatted`.
+fn strip_managed_entries(contents: &[u8], path: &Path) -> Result<(Vec<u8>, bool), TcampError> {
+    let text = std::str::from_utf8(contents).map_err(|error| {
+        crate::config::fs::unreadable(path, format!("the file is not valid UTF-8 ({error})"))
+    })?;
+    let parsed = load_patch(text, path)?;
+    if let Some(spliced) = splice_out_managed_entries(text, &parsed, path)? {
+        return Ok((spliced, false));
+    }
+    let regenerated = regenerate_without_managed_entries(&parsed, path)?;
+    Ok((regenerated, true))
+}
+
+/// Remove the managed entries' byte ranges, keeping every other byte in
+/// place. Returns `None` when the layout defeats the splice (line items and
+/// parsed entries don't correspond, or verification fails); the caller then
+/// regenerates instead.
+fn splice_out_managed_entries(
+    text: &str,
+    parsed: &[Yaml],
+    path: &Path,
+) -> Result<Option<Vec<u8>>, TcampError> {
+    let lines = document_lines(text);
+    let items = locate_entries(&lines);
+    if items.len() != parsed.len() {
+        return Ok(None);
+    }
+    let ranges: Vec<(usize, usize)> = items
+        .iter()
+        .zip(parsed)
+        .filter(|(_, entry)| entry_id_of(entry).is_some_and(|id| OWNED_ENTRY_IDS.contains(&id)))
+        .map(|((start, _), _)| (*start, entry_range_end(&items, &lines, *start)))
+        .collect();
+    if ranges.is_empty() {
+        return Ok(Some(text.as_bytes().to_vec()));
+    }
+
+    let mut output: Vec<String> = lines.iter().map(|line| (*line).to_string()).collect();
+    for (start, end) in ranges.into_iter().rev() {
+        output.splice(start..end, std::iter::empty());
+    }
+    let mut result = output.join("\n");
+    if text.ends_with('\n') {
+        result.push('\n');
+    }
+    // A document left with only comments and blank lines is not a patch list
+    // any more; dsh's own template shape (comments above `[]`) keeps it one.
+    if output
+        .iter()
+        .all(|line| line.trim().is_empty() || line.trim_start().starts_with('#'))
+    {
+        let trimmed = result.trim();
+        result = if trimmed.is_empty() {
+            "[]\n".to_string()
+        } else {
+            format!("{trimmed}\n[]\n")
+        };
+    }
+
+    let finished = finish_patch(&result, path)?;
+    let survivors = load_patch(&result, path)?;
+    let kept: Vec<&Yaml> = survivors
+        .iter()
+        .filter(|entry| entry_id_of(entry).is_none_or(|id| !OWNED_ENTRY_IDS.contains(&id)))
+        .collect();
+    let originals: Vec<&Yaml> = parsed
+        .iter()
+        .filter(|entry| entry_id_of(entry).is_none_or(|id| !OWNED_ENTRY_IDS.contains(&id)))
+        .collect();
+    if kept.len() != originals.len()
+        || !kept
+            .iter()
+            .zip(&originals)
+            .all(|(entry, original)| semantic_eq(entry, original))
+    {
+        // The splice touched something it should not have; regenerate from
+        // the parsed document instead of trusting the byte ranges.
+        return Ok(None);
+    }
+    Ok(Some(finished))
+}
+
+/// The whole-file regeneration fallback for the removal: every user entry is
+/// re-emitted from the parsed document without the managed ones. Comments and
+/// the original layout do not survive, which the `patch_reformatted` warning
+/// and the pre-write backup cover.
+fn regenerate_without_managed_entries(parsed: &[Yaml], path: &Path) -> Result<Vec<u8>, TcampError> {
+    let others: Vec<Yaml> = parsed
+        .iter()
+        .filter(|entry| entry_id_of(entry).is_none_or(|id| !OWNED_ENTRY_IDS.contains(&id)))
+        .cloned()
+        .collect();
+    let text = if others.is_empty() {
+        "[]\n".to_string()
+    } else {
+        let mut text = emit_patch_fragment(&Yaml::Array(others.clone()), path)?;
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text
+    };
+    let bytes = finish_patch(&text, path)?;
+
+    // The regenerated document must carry every user entry with its original
+    // semantic content; a mismatch means the emitter corrupted something, so
+    // tcamp refuses loudly instead of writing broken content.
+    let surviving = load_patch(&text, path)?;
+    let kept: Vec<&Yaml> = surviving
+        .iter()
+        .filter(|entry| entry_id_of(entry).is_none_or(|id| !OWNED_ENTRY_IDS.contains(&id)))
+        .collect();
+    if kept.len() != others.len()
+        || !kept
+            .iter()
+            .zip(&others)
+            .all(|(entry, original)| semantic_eq(entry, original))
+    {
+        return Err(TcampError::io(
+            format!(
+                "tcamp could not re-serialize the user entries of {}; this is a tcamp bug, please report it",
+                path.display()
+            ),
+            "the file was not modified; the current entries are still in place",
+        ));
+    }
+    Ok(bytes)
 }
 
 fn model_name(id: &str) -> String {
@@ -1309,6 +1565,206 @@ mod tests {
         let missing = "- id: llm-pi-ai\n  config:\n    providers:\n      tokencamp:\n        api: openai-completions\n";
         let parsed = load_patch(missing, path).expect("parses");
         assert!(layout_locates_entries(missing, &parsed));
+    }
+
+    fn removal_fixture(contents: &str) -> crate::config::TargetContents {
+        crate::config::TargetContents {
+            resolved: crate::config::ResolvedTarget {
+                path: PathBuf::from("cordis.patch.yml"),
+                symlink: false,
+            },
+            contents: Some(contents.as_bytes().to_vec()),
+            mode: None,
+        }
+    }
+
+    fn entry() -> ManifestEntry {
+        ManifestEntry {
+            harness: HARNESS_ID.to_string(),
+            created_file: false,
+            adopted: false,
+            provider_entry: Some(PROVIDER_ID.to_string()),
+            model_ids: vec![DEFAULT_MODEL.to_string()],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn removal_splices_the_managed_entries_and_keeps_every_other_byte() {
+        let path = Path::new("cordis.patch.yml");
+        let text = format!(
+            "# user comment\n- id: mine\n  config:\n    custom: true\n{}\n# middle\n{}\n- id: tail\n  config: {{}}\n",
+            llm_entry_lines(BASE).join("\n"),
+            default_model_entry_lines(DEFAULT_MODEL).join("\n"),
+        );
+
+        let (desired, regenerated) =
+            strip_managed_entries(text.as_bytes(), path).expect("strip succeeds");
+        assert!(!regenerated, "the layout splices in place");
+        assert_eq!(
+            String::from_utf8(desired).expect("UTF-8"),
+            "# user comment\n- id: mine\n  config:\n    custom: true\n# middle\n- id: tail\n  config: {}\n",
+        );
+
+        // A file without the final newline stays without one.
+        let (desired, _) = strip_managed_entries(
+            format!(
+                "- id: mine\n  config: {{}}\n{}",
+                new_patch(BASE, DEFAULT_MODEL)
+            )
+            .trim_end()
+            .as_bytes(),
+            path,
+        )
+        .expect("strip succeeds");
+        assert_eq!(
+            String::from_utf8(desired).expect("UTF-8"),
+            "- id: mine\n  config: {}"
+        );
+    }
+
+    #[test]
+    fn removal_normalizes_a_comments_only_document_to_the_template_shape() {
+        let path = Path::new("cordis.patch.yml");
+
+        // The dsh template header survives above an empty patch list.
+        let template = format!(
+            "# Your patch layer for this dsh profile:\n{}",
+            new_patch(BASE, DEFAULT_MODEL)
+        );
+        let (desired, regenerated) =
+            strip_managed_entries(template.as_bytes(), path).expect("strip succeeds");
+        assert!(!regenerated);
+        assert_eq!(
+            String::from_utf8(desired).expect("UTF-8"),
+            "# Your patch layer for this dsh profile:\n[]\n"
+        );
+
+        // Nothing but the two managed entries: the empty patch list remains.
+        let (desired, _) = strip_managed_entries(new_patch(BASE, DEFAULT_MODEL).as_bytes(), path)
+            .expect("strip succeeds");
+        assert_eq!(String::from_utf8(desired).expect("UTF-8"), "[]\n");
+    }
+
+    #[test]
+    fn removal_falls_back_to_regeneration_without_the_managed_entries() {
+        let path = Path::new("cordis.patch.yml");
+        let layout = "[{id: mine, config: {custom: true}}, {id: llm-pi-ai, config: {providers: {tokencamp: {api: openai-completions}}}}]\n";
+        let (desired, regenerated) =
+            strip_managed_entries(layout.as_bytes(), path).expect("strip succeeds");
+        assert!(regenerated, "the flow document cannot splice");
+        let text = String::from_utf8(desired).expect("UTF-8");
+        let parsed = load_patch(&text, path).expect("valid patch list");
+        assert_eq!(parsed.len(), 1, "only the user entry remains: {text}");
+        assert_eq!(entry_id_of(&parsed[0]), Some("mine"));
+
+        // Duplicates and reordered keys splice away by document order.
+        let duplicated = format!(
+            "- id: llm-pi-ai\n  config:\n    stale: true\n- id: llm-pi-ai\n  config:\n    stale: true\n{}",
+            new_patch(BASE, DEFAULT_MODEL)
+        );
+        let (desired, regenerated) =
+            strip_managed_entries(duplicated.as_bytes(), path).expect("strip succeeds");
+        assert!(!regenerated);
+        let parsed = load_patch(&String::from_utf8(desired).expect("UTF-8"), path)
+            .expect("valid patch list");
+        assert!(parsed.is_empty(), "every managed copy is gone");
+    }
+
+    #[test]
+    fn removal_plans_decide_by_ownership_drift_and_force() {
+        let path = Path::new("cordis.patch.yml");
+        let patch = removal_fixture(&new_patch(BASE, DEFAULT_MODEL));
+
+        // Owned and unmodified: strip the entries, keep the file.
+        let removal = plan_removal(path, &patch, Some(&entry()), false).expect("plans");
+        assert_eq!(removal.action, crate::uninstall::Action::Rewrite);
+        assert!(removal.remove_entry);
+        assert!(removal.delete_path.is_none());
+
+        // Adopted profiles are not exempt.
+        let mut adopted = entry();
+        adopted.adopted = true;
+        let removal = plan_removal(path, &patch, Some(&adopted), false).expect("plans");
+        assert_eq!(removal.action, crate::uninstall::Action::Rewrite);
+
+        // Drift keeps the file until --force.
+        let drifted = removal_fixture(&new_patch(BASE, DEFAULT_MODEL).replacen(
+            "    model: deepseek/deepseek-v4.1-flash\n",
+            "    model: zhipu/glm-5.3\n",
+            1,
+        ));
+        let removal = plan_removal(path, &drifted, Some(&entry()), false).expect("plans");
+        assert_eq!(removal.action, crate::uninstall::Action::Keep);
+        assert_eq!(removal.warning_code, Some("config_drift"));
+        assert!(!removal.remove_entry);
+
+        // Unmanaged entries stay with a conflict warning.
+        let removal = plan_removal(path, &patch, None, false).expect("plans");
+        assert_eq!(removal.action, crate::uninstall::Action::Keep);
+        assert_eq!(removal.warning_code, Some("config_conflict"));
+
+        // Nothing of tcamp's in the file: only the manifest entry is cleaned.
+        let empty = removal_fixture("[]\n");
+        let removal = plan_removal(path, &empty, Some(&entry()), false).expect("plans");
+        assert_eq!(removal.action, crate::uninstall::Action::None);
+
+        // --force deletes the whole harness profile directory; the patch may
+        // be missing while the directory still exists.
+        let directory = std::env::temp_dir().join(format!("tcamp-dsh-plan-{}", std::process::id()));
+        fs::create_dir_all(&directory).expect("create profile");
+        let patch_path = directory.join("cordis.patch.yml");
+        let present = crate::config::TargetContents {
+            resolved: crate::config::ResolvedTarget {
+                path: patch_path.clone(),
+                symlink: false,
+            },
+            contents: Some(new_patch(BASE, DEFAULT_MODEL).into_bytes()),
+            mode: None,
+        };
+        let removal = plan_removal(&patch_path, &present, Some(&entry()), true).expect("plans");
+        assert_eq!(removal.action, crate::uninstall::Action::Delete);
+        assert_eq!(removal.delete_path.as_deref(), Some(directory.as_path()));
+
+        let missing_patch = crate::config::TargetContents {
+            contents: None,
+            ..present.clone()
+        };
+        let removal =
+            plan_removal(&patch_path, &missing_patch, Some(&entry()), true).expect("plans");
+        assert_eq!(removal.action, crate::uninstall::Action::Delete);
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn the_force_delete_guard_lists_every_foreign_entry() {
+        let directory =
+            std::env::temp_dir().join(format!("tcamp-dsh-guard-{}", std::process::id()));
+        fs::create_dir_all(&directory).expect("create profile");
+        for name in GENERATED_FILES {
+            fs::write(directory.join(name), "").expect("write generated file");
+        }
+        assert!(
+            check_force_delete(&directory).is_ok(),
+            "only generated files pass the guard"
+        );
+
+        fs::write(directory.join("pnpm-lock.yaml"), "").expect("write lockfile");
+        fs::create_dir_all(directory.join("node_modules")).expect("write node_modules");
+        let error = check_force_delete(&directory).expect_err("foreign entries refuse");
+        assert!(
+            error
+                .to_string()
+                .contains("contains files tcamp did not generate")
+        );
+        assert!(error.to_string().contains("node_modules"));
+        assert!(error.to_string().contains("pnpm-lock.yaml"));
+
+        assert!(
+            check_force_delete(&directory.join("missing")).is_ok(),
+            "a missing directory has nothing to guard"
+        );
+        let _ = fs::remove_dir_all(&directory);
     }
 
     #[test]
