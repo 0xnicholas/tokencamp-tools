@@ -165,18 +165,15 @@ fn first_dsh_launch_on_a_tty_prompts_for_the_key_then_the_patch() {
     command
         .args(["dsh"])
         .env("TOKENCAMP_BASE_URL", server.url(""));
+    // The key is the only prompt: dsh generates the harness profile skeleton
+    // first, so cordis.patch.yml already exists at converge time and the old
+    // "Write it?" create-prompt is gone.
     let output = run_pty(
         command,
-        &[
-            PtyStep {
-                await_text: "API key: ",
-                send: "sk-0123456789abcdef0123456789abcdef\n",
-            },
-            PtyStep {
-                await_text: "Write it? [Y/n] ",
-                send: "y\n",
-            },
-        ],
+        &[PtyStep {
+            await_text: "API key: ",
+            send: "sk-0123456789abcdef0123456789abcdef\n",
+        }],
     );
 
     assert_eq!(
@@ -203,7 +200,8 @@ fn first_dsh_launch_on_a_tty_prompts_for_the_key_then_the_patch() {
         output.output
     );
     assert!(env.credentials_path().exists());
-    assert!(env.dsh_patch_path().exists());
+    let patch = fs::read_to_string(env.dsh_patch_path()).expect("patch converged");
+    assert!(patch.contains("llm-pi-ai"), "patch: {patch}");
     assert_eq!(dsh.args(), ["--profile", "tokencamp"]);
     assert_eq!(dsh.env_value("TOKENCAMP_API_KEY").as_deref(), Some(KEY));
 }

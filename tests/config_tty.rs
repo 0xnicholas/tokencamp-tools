@@ -124,27 +124,21 @@ fn yes_skips_the_first_write_prompt() {
 }
 
 #[test]
-fn dsh_first_write_prompts_on_a_tty_and_writes_on_yes() {
+fn dsh_fresh_machine_writes_without_a_create_prompt() {
     let env = TestEnv::new();
     login(&env);
+    env.fake_dsh("0.2.2-rc.1");
+    env.fake_node("v24.9.0");
 
     let mut command = env.std_command();
     command.args(["dsh", "--no-launch"]);
-    let output = run_pty(
-        command,
-        &[PtyStep {
-            await_text: "Write it? [Y/n] ",
-            send: YES_INPUT,
-        }],
-    );
+    let output = run_pty(command, &[]);
 
     assert_success(&output);
     assert!(
-        output.output.contains(&format!(
-            "Config target: {}",
-            env.dsh_patch_path().display()
-        )),
-        "pty output: {}",
+        !output.output.contains("Write it?"),
+        "dsh generates the skeleton before converge, so the patch already \
+         exists and tcamp never asks to create it: {}",
         output.output
     );
     assert!(
@@ -152,28 +146,4 @@ fn dsh_first_write_prompts_on_a_tty_and_writes_on_yes() {
             .expect("read patch")
             .contains("llm-pi-ai")
     );
-}
-
-#[test]
-fn dsh_first_write_prompt_declines_without_writing() {
-    let env = TestEnv::new();
-    login(&env);
-
-    let mut command = env.std_command();
-    command.args(["dsh", "--no-launch"]);
-    let output = run_pty(
-        command,
-        &[PtyStep {
-            await_text: "Write it? [Y/n] ",
-            send: NO_INPUT,
-        }],
-    );
-
-    assert_success(&output);
-    assert!(
-        output.output.contains("No changes."),
-        "pty output: {}",
-        output.output
-    );
-    assert!(!env.dsh_patch_path().exists());
 }

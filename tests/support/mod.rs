@@ -21,6 +21,11 @@ use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
+/// The `package.json` dsh's web template generates inside the harness
+/// profile: both web harness profile bundles under `dsh.profile.bundles`.
+pub const DSH_PACKAGE_JSON: &str =
+    r#"{"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base","@deepseek-ai/dsh-web-app"]}}}"#;
+
 pub struct TestEnv {
     _temp: TempDir,
     pub root: PathBuf,
@@ -114,8 +119,17 @@ impl TestEnv {
 
     /// dsh's `--version` prints the bare version string, so the fake harness
     /// for it must too: the verified-version whitelist compares whole lines.
+    /// The skeleton argv (`--profile tokencamp --from-default-profile web
+    /// --dump-config`) makes the fake materialize the four generated files
+    /// under `$DSH_HOME/profiles/tokencamp/`, like dsh's web template does.
     pub fn fake_dsh(&self, version: &str) -> FakeHarness {
-        FakeHarness::new_bare(&self.bin_dir, "dsh", version, 0)
+        FakeHarness::new_dsh(&self.bin_dir, version, 0, &self.dsh_profile_dir())
+    }
+
+    /// A dsh whose skeleton invocation fails; `--version` stays healthy so
+    /// the gates pass and tcamp reaches the skeleton step.
+    pub fn fake_dsh_with_exit_code(&self, version: &str, exit_code: i32) -> FakeHarness {
+        FakeHarness::new_dsh(&self.bin_dir, version, exit_code, &self.dsh_profile_dir())
     }
 
     pub fn fake_node(&self, version: &str) {
@@ -184,11 +198,7 @@ impl TestEnv {
     pub fn create_web_profile(&self) -> PathBuf {
         let profile = self.dsh_profile_dir();
         fs::create_dir_all(&profile).expect("create dsh harness profile");
-        fs::write(
-            profile.join("package.json"),
-            r#"{"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base","@deepseek-ai/dsh-web-app"]}}}"#,
-        )
-        .expect("write dsh package.json");
+        fs::write(profile.join("package.json"), DSH_PACKAGE_JSON).expect("write dsh package.json");
         fs::write(profile.join("cordis.yml"), "").expect("write dsh cordis.yml");
         fs::write(profile.join("pnpm-workspace.yaml"), "packages: []\n")
             .expect("write dsh pnpm-workspace.yaml");
@@ -245,8 +255,49 @@ impl FakeHarness {
         Self::build(bin_dir, name, &version_line, exit_code)
     }
 
-    fn new_bare(bin_dir: &Path, name: &str, version: &str, exit_code: i32) -> Self {
-        Self::build(bin_dir, name, version, exit_code)
+    /// The dsh fake doubles as the web template: the exact skeleton argv
+    /// writes the four generated files (and a stderr line that tcamp must
+    /// never pass through), then it still exits with the configured code.
+    fn new_dsh(bin_dir: &Path, version: &str, exit_code: i32, profile: &Path) -> Self {
+        let path = bin_dir.join("dsh");
+        let args_log = bin_dir.join("dsh.args");
+        let env_log = bin_dir.join("dsh.env");
+        let package_json = shell_quote_str(DSH_PACKAGE_JSON);
+        let script = format!(
+            "#!/bin/sh\n\
+             set -eu\n\
+             if [ \"${{1:-}}\" = \"--version\" ]; then\n\
+               printf '%s\\n' {version}\n\
+               exit 0\n\
+             fi\n\
+             printf '%s\\n' \"$@\" > {args}\n\
+             /usr/bin/env > {env}\n\
+             if [ \"$#\" -eq 5 ] && [ \"${{1:-}}\" = \"--profile\" ] && [ \"${{2:-}}\" = \"tokencamp\" ] && [ \"${{3:-}}\" = \"--from-default-profile\" ] && [ \"${{4:-}}\" = \"web\" ] && [ \"${{5:-}}\" = \"--dump-config\" ]; then\n\
+               printf '%s\\n' 'dsh skeleton stderr must not reach tcamp users' >&2\n\
+               if [ '{exit_code}' = '0' ]; then\n\
+                 /bin/mkdir -p {profile}\n\
+                 printf '%s' {package_json} > {profile}/package.json\n\
+                 printf '%s\\n' '[]' > {profile}/cordis.patch.yml\n\
+                 printf '%s' '' > {profile}/cordis.yml\n\
+                 printf '%s\\n' 'packages: []' > {profile}/pnpm-workspace.yaml\n\
+               fi\n\
+             fi\n\
+             exit {exit_code}\n",
+            version = shell_quote_str(version),
+            args = shell_quote_path(&args_log),
+            env = shell_quote_path(&env_log),
+            exit_code = exit_code,
+            profile = shell_quote_path(profile),
+            package_json = package_json,
+        );
+        fs::write(&path, script).expect("write fake dsh");
+        make_executable(&path);
+
+        Self {
+            path,
+            args_log,
+            env_log,
+        }
     }
 
     fn build(bin_dir: &Path, name: &str, version_line: &str, exit_code: i32) -> Self {

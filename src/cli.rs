@@ -538,7 +538,7 @@ fn run_configure<F: ConfigureFlow>(
     flow.resolve_paths()?;
 
     let mut warnings = connection.warnings.clone();
-    if !args.dry_run && !args.no_launch {
+    if !args.dry_run && flow.runs_launch_gates(&args) {
         flow.launch_gates(&mut warnings)?;
     }
 
@@ -562,6 +562,12 @@ fn run_configure<F: ConfigureFlow>(
         }
         warnings.extend(model_check.warnings);
     }
+
+    // Post-model-check, pre-converge flow step: dsh generates its harness
+    // profile skeleton here when the directory is missing (dry-run only
+    // reports it). Returned change reports prepend to the dry-run tail —
+    // the skeleton happens before tcamp writes the patch.
+    let flow_changes = flow.prepare_skeleton(&args, json, &mut warnings)?;
 
     // The desired/inspect closures borrow `flow` and `connection`; drop them
     // once converge is done so the later flow hooks can take `flow` mutably.
@@ -599,14 +605,16 @@ fn run_configure<F: ConfigureFlow>(
         return Ok(());
     }
 
+    let mut tail_changes = flow_changes;
+    tail_changes.push(ChangeReport {
+        path: flow.primary_target().display().to_string(),
+        action: outcome.action.as_str(),
+        diff: outcome.diff.clone().unwrap_or_default(),
+    });
     let mut tail = ConvergeTail {
         primary_action: outcome.action,
         changed: outcome.action != config::engine::Action::None,
-        changes: vec![ChangeReport {
-            path: flow.primary_target().display().to_string(),
-            action: outcome.action.as_str(),
-            diff: outcome.diff.clone().unwrap_or_default(),
-        }],
+        changes: tail_changes,
     };
     flow.after_converge(&outcome, &mut tail, &mut warnings, &args)?;
 
@@ -715,11 +723,34 @@ trait ConfigureFlow {
         Ok(())
     }
 
+    /// Whether [`ConfigureFlow::launch_gates`] runs in this mode. For every
+    /// harness but dsh that is launches only; dsh also gates the skeleton
+    /// generation it performs when its harness profile directory is missing,
+    /// so `--no-launch` with a missing directory still requires the binary
+    /// and the Node floor before any write.
+    fn runs_launch_gates(&self, args: &HarnessArgs) -> bool {
+        !args.no_launch
+    }
+
     /// Eager precomputation that runs in every mode (even dry-run) because it
     /// can fail: pi parses settings.json here to decide whether its settings
     /// converge runs at all.
     fn prepare(&mut self) -> Result<(), TcampError> {
         Ok(())
+    }
+
+    /// The step between the model check and converge. dsh generates its
+    /// harness profile skeleton here when the directory is missing; in
+    /// dry-run mode it spawns nothing and instead reports the would-be
+    /// skeleton (human stderr line, machine-readable change reports as the
+    /// return value). Change reports are prepended to the dry-run `changes`.
+    fn prepare_skeleton(
+        &mut self,
+        _args: &HarnessArgs,
+        _json: bool,
+        _warnings: &mut Vec<Warning>,
+    ) -> Result<Vec<ChangeReport>, TcampError> {
+        Ok(Vec::new())
     }
 
     /// Ownership/manifest preflight before writing; skipped on dry-run.
@@ -1189,6 +1220,10 @@ struct DshFlow {
     paths: Option<dsh::Paths>,
     selection: Option<dsh::ModelSelection>,
     binary: Option<PathBuf>,
+    /// Set once tcamp had dsh generate the harness profile in this run: the
+    /// converge-time ownership inspection must then skip the unowned-profile
+    /// conflict, because the fresh skeleton looks exactly like one.
+    skeleton_generated: bool,
 }
 
 impl ConfigureFlow for DshFlow {
@@ -1235,6 +1270,51 @@ impl ConfigureFlow for DshFlow {
         Ok(())
     }
 
+    fn runs_launch_gates(&self, args: &HarnessArgs) -> bool {
+        // A launch, or a skeleton generation: both call dsh, so both need
+        // the binary, the Node floor, and the version whitelist first.
+        !args.no_launch
+            || !self
+                .paths
+                .as_ref()
+                .expect("paths resolved")
+                .profile
+                .is_dir()
+    }
+
+    fn prepare_skeleton(
+        &mut self,
+        args: &HarnessArgs,
+        json: bool,
+        warnings: &mut Vec<Warning>,
+    ) -> Result<Vec<ChangeReport>, TcampError> {
+        let paths = self.paths.as_ref().expect("paths resolved").clone();
+        if paths.profile.is_dir() {
+            return Ok(Vec::new());
+        }
+        if args.dry_run {
+            if !json {
+                eprintln!(
+                    "Harness profile: {} (would be created by dsh)",
+                    paths.profile.display()
+                );
+            }
+            return Ok(vec![ChangeReport {
+                path: paths.profile.display().to_string(),
+                action: "skeleton",
+                diff: String::new(),
+            }]);
+        }
+        let binary = self
+            .binary
+            .as_ref()
+            .expect("the launch gates resolved the dsh binary")
+            .clone();
+        dsh::generate_skeleton(&paths, &binary, warnings)?;
+        self.skeleton_generated = true;
+        Ok(Vec::new())
+    }
+
     fn precheck_write(&self, args: &HarnessArgs) -> Result<(), TcampError> {
         let paths = self.paths.as_ref().expect("paths resolved");
         let existing = config::read_target(&paths.patch)?;
@@ -1247,6 +1327,7 @@ impl ConfigureFlow for DshFlow {
             manifest.targets.get(&key),
             args.force,
             model,
+            self.skeleton_generated,
         )?;
         Ok(())
     }
@@ -1277,11 +1358,19 @@ impl ConfigureFlow for DshFlow {
             .expect("model resolved")
             .model
             .clone();
+        let fresh_skeleton = self.skeleton_generated;
         Box::new(
             move |existing: &config::TargetContents,
                   entry: Option<&config::manifest::ManifestEntry>|
                   -> Result<config::engine::Inspection, TcampError> {
-                dsh::inspect_models(existing.contents.as_deref(), &paths, entry, force, &model)
+                dsh::inspect_models(
+                    existing.contents.as_deref(),
+                    &paths,
+                    entry,
+                    force,
+                    &model,
+                    fresh_skeleton,
+                )
             },
         )
     }

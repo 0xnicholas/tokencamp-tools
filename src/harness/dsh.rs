@@ -153,6 +153,84 @@ pub fn launch_environment(api_key: &str) -> Vec<(String, String)> {
     vec![(API_KEY_ENV.to_string(), api_key.to_string())]
 }
 
+/// The argv that makes dsh materialize the harness profile skeleton from its
+/// web template: exit 0, no Web UI, no network, no dependency installs, and
+/// the four generated files under the profile directory.
+pub const SKELETON_ARGS: [&str; 5] = [
+    "--profile",
+    PROFILE_NAME,
+    "--from-default-profile",
+    "web",
+    "--dump-config",
+];
+
+/// The same command as a user-runnable string, quoted verbatim in the hint
+/// when the skeleton command fails.
+pub fn skeleton_command() -> String {
+    format!("dsh {}", SKELETON_ARGS.join(" "))
+}
+
+/// Generate the harness profile skeleton by running dsh's web template dump.
+/// Only ever called when the profile directory is missing: the command
+/// silently wipes an existing directory. dsh's output is captured, so its
+/// stderr never reaches the user; a failure becomes tcamp's own `io` error
+/// with the exit code and the manually runnable command.
+pub fn generate_skeleton(
+    paths: &Paths,
+    binary: &Path,
+    warnings: &mut Vec<Warning>,
+) -> Result<(), TcampError> {
+    let hint = format!(
+        "run `{}` manually to generate the harness profile, then re-run tcamp dsh",
+        skeleton_command(),
+    );
+    let output = Command::new(binary)
+        .args(SKELETON_ARGS)
+        .output()
+        .map_err(|error| {
+            TcampError::io(
+                format!(
+                    "could not run dsh to generate the harness profile skeleton at {}: {error}",
+                    paths.profile.display()
+                ),
+                hint.clone(),
+            )
+        })?;
+    if !output.status.success() {
+        let detail = match output.status.code() {
+            Some(code) => format!("exited with code {code}"),
+            None => "was terminated by a signal".to_string(),
+        };
+        return Err(TcampError::io(
+            format!(
+                "dsh {detail} while generating the harness profile skeleton at {}",
+                paths.profile.display()
+            ),
+            hint,
+        ));
+    }
+
+    // A manifest entry for a vanished profile means the user deleted it
+    // behind tcamp's back; the skeleton run just recreated it.
+    let key = crate::config::fs::resolve_target(&paths.patch)?
+        .path
+        .display()
+        .to_string();
+    let managed = crate::config::manifest::Manifest::load()?
+        .targets
+        .contains_key(&key);
+    if managed {
+        warnings.push(Warning::new(
+            "profile_recreated",
+            format!(
+                "the dsh harness profile {} had been deleted; dsh regenerated the skeleton and tcamp rewrote the managed entries",
+                paths.profile.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
 pub fn require_binary(paths: &Paths) -> Result<PathBuf, TcampError> {
     launch::binary_on_path(HARNESS_ID).ok_or_else(|| {
         let mut hint = format!(
@@ -385,8 +463,15 @@ pub fn inspect_models(
     entry: Option<&ManifestEntry>,
     force: bool,
     model: &str,
+    fresh_skeleton: bool,
 ) -> Result<Inspection, TcampError> {
-    let ownership = check_ownership(paths, existing, entry, force)?;
+    let ownership = if fresh_skeleton {
+        // tcamp had dsh generate this profile moments ago; the ownership
+        // preflight would misread it as an unowned user profile.
+        Ownership { adopted: false }
+    } else {
+        check_ownership(paths, existing, entry, force)?
+    };
     Ok(Inspection {
         drift: false,
         adopted: ownership.adopted,

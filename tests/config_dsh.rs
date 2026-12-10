@@ -730,20 +730,250 @@ fn a_non_tty_launch_without_a_key_exits_2_with_missing_key() {
 }
 
 #[test]
-fn yes_creates_the_patch_when_the_harness_profile_directory_is_missing() {
+fn yes_converges_the_patch_after_dsh_generates_the_missing_harness_profile() {
+    let env = TestEnv::new();
+    let server = model_server();
+    env.login(&server.url(""), KEY);
+    let dsh = env.fake_dsh("0.2.2-rc.1");
+    env.fake_node("v24.9.0");
+
+    let output = run(&env, &["dsh", "--no-launch", "--yes"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+
+    assert_eq!(
+        dsh.args(),
+        [
+            "--profile",
+            "tokencamp",
+            "--from-default-profile",
+            "web",
+            "--dump-config"
+        ],
+        "tcamp must let dsh generate the skeleton"
+    );
+
+    let profile = env.dsh_profile_dir();
+    for name in [
+        "package.json",
+        "cordis.yml",
+        "pnpm-workspace.yaml",
+        "cordis.patch.yml",
+    ] {
+        assert!(profile.join(name).is_file(), "{name} must be generated");
+    }
+
+    let entries = parse_patch(&env);
+    assert_eq!(entries.len(), 2, "exactly the two managed entries");
+    assert_eq!(entries[0]["id"], "llm-pi-ai");
+    assert_eq!(
+        entries[0]["config"]["providers"]["tokencamp"]["baseURL"],
+        format!("{}/v1", server.url(""))
+    );
+    assert_eq!(entries[1]["config"]["model"], DEFAULT_MODEL);
+
+    let manifest = fs::read_to_string(manifest_path(&env)).expect("manifest written");
+    assert!(
+        manifest.contains("harness = \"dsh\""),
+        "manifest: {manifest}"
+    );
+    assert!(
+        manifest.contains("created_file = false"),
+        "dsh generated the patch, not tcamp: {manifest}"
+    );
+}
+
+#[test]
+fn an_existing_harness_profile_is_never_skeletonized() {
+    let env = TestEnv::new();
+    env.create_web_profile();
+    let server = model_server();
+    env.login(&server.url(""), KEY);
+    let dsh = env.fake_dsh("0.2.2-rc.1");
+    env.fake_node("v24.9.0");
+
+    // Unowned without --force: the conflict fires and dsh is never invoked.
+    let output = configure_dsh(&env, &[]);
+    assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
+    assert!(!dsh.ran(), "an existing profile must not be skeletonized");
+
+    // --force adopts the profile without dsh in the loop: the template
+    // command would silently wipe the directory.
+    let output = configure_dsh(&env, &["--force"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert!(
+        !dsh.ran(),
+        "--force must not run the template command either"
+    );
+
+    // An owned profile re-run: still no dsh invocation.
+    let output = configure_dsh(&env, &[]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert!(!dsh.ran());
+
+    // Launch mode: the argv is the launch argv, with no template flag.
+    let output = run(&env, &["dsh", "--", "--no-open"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(dsh.args(), ["--profile", "tokencamp", "--no-open"]);
+}
+
+#[test]
+fn no_launch_with_a_missing_profile_requires_dsh_and_node_before_any_write() {
     let env = TestEnv::new();
     let server = model_server();
     env.login(&server.url(""), KEY);
 
+    // dsh missing: the gate fires before any write, even for --no-launch.
     let output = run(&env, &["dsh", "--no-launch", "--yes"]);
+    assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
+    let err = stderr(&output);
+    assert!(
+        err.contains("error: dsh is not installed or not on PATH [harness_not_found]"),
+        "{err}"
+    );
+    assert!(!env.dsh_profile_dir().exists(), "no directory is created");
+    assert_no_dsh_manifest_entry(&env);
+
+    // dsh present but Node missing: the skeleton would fail at runtime, so
+    // the Node gate fires first.
+    env.fake_dsh("0.2.2-rc.1");
+    let output = run(&env, &["dsh", "--no-launch", "--yes"]);
+    assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
+    let err = stderr(&output);
+    assert!(
+        err.contains(
+            "error: node is required to run dsh but was not found on PATH [harness_not_found]"
+        ),
+        "{err}"
+    );
+    assert!(!env.dsh_profile_dir().exists(), "no directory is created");
+    assert_no_dsh_manifest_entry(&env);
+}
+
+#[test]
+fn a_404_model_check_blocks_skeleton_generation() {
+    let env = TestEnv::new();
+    let missing = MockServer::start_routes(vec![(
+        "/v1/models/deepseek/deepseek-v4.1-flash",
+        MockResponse::json(404, r#"{"error":"not found"}"#),
+    )]);
+    env.login(&missing.url(""), KEY);
+    let dsh = env.fake_dsh("0.2.2-rc.1");
+    env.fake_node("v24.9.0");
+
+    let output = run(&env, &["dsh"]);
+    assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
+    let err = stderr(&output);
+    assert!(err.contains("[usage]"), "{err}");
+    assert!(err.contains(DEFAULT_MODEL), "{err}");
+    assert!(!dsh.ran(), "the model check runs before the skeleton step");
+    assert!(
+        !env.dsh_profile_dir().exists(),
+        "the model check runs before any directory is created"
+    );
+    assert_no_dsh_manifest_entry(&env);
+}
+
+#[test]
+fn a_deleted_harness_profile_is_rebuilt_with_a_recreation_warning() {
+    let env = TestEnv::new();
+    env.create_web_profile();
+    let server = model_server();
+    env.login(&server.url(""), KEY);
+    adopt(&env, &[]);
+    fs::remove_dir_all(env.dsh_profile_dir()).expect("the user deletes the profile");
+    env.fake_dsh("0.2.2-rc.1");
+    env.fake_node("v24.9.0");
+
+    let output = configure_dsh(&env, &[]);
     assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
-    let patch = fs::read_to_string(env.dsh_patch_path()).expect("patch created");
-    assert!(patch.contains("llm-pi-ai"), "patch: {patch}");
+    let err = stderr(&output);
+    assert!(err.contains("[profile_recreated]"), "{err}");
+
+    let entries = parse_patch(&env);
+    assert_eq!(entries.len(), 2, "the managed entries are rewritten");
+    for name in ["package.json", "cordis.yml", "pnpm-workspace.yaml"] {
+        assert!(
+            env.dsh_profile_dir().join(name).is_file(),
+            "{name} is regenerated by dsh"
+        );
+    }
     let manifest = fs::read_to_string(manifest_path(&env)).expect("manifest");
     assert!(
-        manifest.contains("created_file = true"),
-        "tcamp created the patch file: {manifest}"
+        manifest.contains("created_file = false"),
+        "the recreated patch is still dsh-generated: {manifest}"
     );
+}
+
+#[test]
+fn a_failing_skeleton_command_is_an_io_error_without_writes() {
+    let env = TestEnv::new();
+    let server = model_server();
+    env.login(&server.url(""), KEY);
+    env.fake_dsh_with_exit_code("0.2.2-rc.1", 3);
+    env.fake_node("v24.9.0");
+
+    let output = run(&env, &["dsh", "--no-launch", "--yes"]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let err = stderr(&output);
+    assert!(err.contains("[io]"), "{err}");
+    assert!(err.contains("exited with code 3"), "{err}");
+    assert!(
+        err.contains("dsh --profile tokencamp --from-default-profile web --dump-config"),
+        "the hint gives the manually runnable command: {err}"
+    );
+    assert!(
+        !err.contains("dsh skeleton stderr must not reach tcamp users"),
+        "dsh's stderr is not passed through: {err}"
+    );
+    assert!(!env.dsh_patch_path().exists(), "tcamp writes no patch");
+    assert_no_dsh_manifest_entry(&env);
+}
+
+#[test]
+fn dry_run_with_a_missing_profile_reports_a_dsh_generated_skeleton() {
+    let env = TestEnv::new();
+    let server = model_server();
+    env.login(&server.url(""), KEY);
+    let dsh = env.fake_dsh("0.2.2-rc.1");
+
+    let output = run(&env, &["dsh", "--dry-run"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let err = stderr(&output);
+    assert!(
+        err.contains(&format!(
+            "Harness profile: {} (would be created by dsh)",
+            env.dsh_profile_dir().display()
+        )),
+        "{err}"
+    );
+    assert!(err.contains("no files written"), "{err}");
+    let diff = stdout(&output);
+    assert!(diff.contains("+- id: llm-pi-ai"), "the patch diff: {diff}");
+    assert!(!env.dsh_profile_dir().exists(), "no directory is created");
+    assert!(!dsh.ran(), "dry-run spawns nothing");
+
+    let json_output = run(&env, &["dsh", "--dry-run", "--json"]);
+    assert_eq!(json_output.status.code(), Some(0));
+    let err = stderr(&json_output);
+    assert!(
+        !err.contains("would be created by dsh"),
+        "the skeleton notice is human-mode only: {err}"
+    );
+    let value = json(&json_output);
+    let changes = value["changes"].as_array().expect("changes array");
+    assert_eq!(changes.len(), 2, "skeleton entry, then the patch entry");
+    assert_eq!(
+        changes[0]["path"],
+        env.dsh_profile_dir().display().to_string()
+    );
+    assert_eq!(changes[0]["action"], "skeleton");
+    assert_eq!(
+        changes[1]["path"],
+        env.dsh_patch_path().display().to_string()
+    );
+    assert_eq!(changes[1]["action"], "create");
+    assert!(!env.dsh_profile_dir().exists(), "no directory is created");
+    assert!(!dsh.ran(), "dry-run spawns nothing");
 }
 
 #[test]
