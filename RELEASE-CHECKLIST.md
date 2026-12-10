@@ -1,14 +1,134 @@
-# tcamp v1 Release Checklist
+# tcamp Release Checklist
 
-Acceptance tier: v1 release (Tier T1 automated matrix + Tier T2 manual smoke, compatibility, and documentation review).
+Every release records its evidence in a version block below. Acceptance tier
+for every release: the Tier T1 automated matrix plus the Tier T2 manual
+smoke, compatibility, and documentation review.
+
+Result vocabulary: `pass` means the row's full expected behavior was executed locally and passed; `partial` means part of the row was executed locally and the remainder is release-only or has no direct test; `skipped` means the row requires a tag/release and was not executed; `blocked` means a required prerequisite is missing; `deferred` means the SPEC explicitly defers the row; `fail` means an executed check failed. Release-only portions are called out in Notes.
+
+## v0.2.0
+
+Scope: the catalog increment only — `deepseek/deepseek-v4.1-flash` exposed to
+Pi from the shared catalog, growing Pi's exposed models from five to six
+(#55). No dsh content: the dsh release is #63 (`v0.3.0`) and lands on
+`integration/dsh` after `v0.2.0` is tagged. Prepared on 2026-12-09 at
+`release/v0.2.0`; the code is identical to `origin/main` at `8168deb` — the
+release-prep commit changes release literals, docs, and this checklist only.
+The release manager merges the release-prep PR into `main` and tags `v0.2.0`
+from `origin/main`. Environment for the local run: macOS 13.7.8 (Ventura), Intel
+x86_64, rustc/cargo 1.98.1 stable toolchain plus Rust 1.85.0; harness
+prerequisites on PATH: `pi` 1.8.0 and `kimi` 2.1.1.
+
+### Local T1 run
+
+| Command | Result | Measurement / note |
+| --- | --- | --- |
+| `cargo fmt --all -- --check` | pass | 0 diffs |
+| `cargo clippy --all-targets --locked -- -D warnings` | pass | 0 warnings |
+| `cargo test --locked` | pass | 376 passed, 0 failed, 1 ignored (the release-perf test, run separately below) |
+| `cargo +1.85.0 check --all-targets --locked` | pass | MSRV 1.85.0 check completed |
+| `cargo build --release --locked` | pass | `target/release/tcamp` 4,717,000 B; `tcamp --version` prints `tcamp 0.2.0` |
+| `sh scripts/package.sh 0.2.0 x86_64-apple-darwin target/release/tcamp /tmp/tcamp-dist-2026-12-09` | pass | archive 2,256,817 B; entries `tcamp`, `LICENSE`; `.sha256` plus two-space `SHA256SUMS` |
+| `sh scripts/check-release-gates.sh target/release/tcamp /tmp/tcamp-dist-2026-12-09/tcamp-0.2.0-x86_64-apple-darwin.tar.gz` | pass | p95 `--version` 18.0 ms, `--help` 17.4 ms, `status` 17.1 ms, `doctor` 17.4 ms (limits 100/100/500/500) |
+| `cargo test --locked --test perf -- --ignored` | pass | 1 passed; p95 `--version` 10.1 ms, `--help` 10.2 ms, `status` 10.6 ms, `doctor` 10.6 ms |
+| `sh scripts/install-smoke.sh` | pass | `install-smoke: ok`; tampered checksum refused, existing install preserved, shellcheck and `sh -n` clean |
+
+### T1 matrix
+
+The canonical matrix, including each row's tier, precondition/fixture,
+action, and expected result, is `SPEC.md` section 5, and the per-row evidence
+record of the 107 T1 rows remains the `v0.1.0` block below. The full suite
+reran green at the `v0.2.0` tree (376 passed, 0 failed, 1 ignored). The rows
+whose expected behavior the catalog increment changed re-executed with
+updated evidence (`SPEC.md`'s Pi-side prose for these rows, plus MOD-03, was
+revised by #55); the table below is all `pass`. The four rows whose verdict
+is partly release-only (CLI-11, PKG-02, PKG-03, NFR-02) keep their `partial`
+status from the `v0.1.0` record; their remainder is enforced by the
+`v0.2.0` tag-triggered workflow:
+
+| ID | Area | Evidence | Result | Notes |
+| --- | --- | --- | --- | --- |
+| CFG-PI-03 | Models/defaults | `tests/config_pi.rs` | pass | Six models with context/maxTokens, no cost, defaults only if missing/empty; `deepseek/deepseek-v4.1-flash` context 1,048,576, curated max output 32,768. |
+| CFG-PI-08 | Models/tool loop | `tests/config_pi.rs`, `tests/mock_pi.rs` | pass | Six models; openai-completions; mock routing carries `deepseek/deepseek-v4.1-flash`; two-round tool loop unchanged. |
+| CFG-KIMI-02 | Models | `tests/config_kimi.rs` | pass | Still five aliases, context 1,048,576/262,144, max_output 8192, default only if missing; both `tokencamp/deepseek-v4.1-flash` spellings are rejected for Kimi. |
+| CFG-KIMI-07 | Models/tool loop | `tests/config_kimi.rs`, `tests/mock_kimi.rs` | pass | Five aliases; type=openai; `/v1/chat/completions`; two-round tool loop unchanged. |
+| MOD-01 | Static table | `tests/models.rs` | pass | Pi six, Kimi five, Claude main slot + four slots; the context/output table carries the new Pi entry. |
+| MOD-04 | Kimi fields | `tests/config_kimi.rs` | pass | Aliases/canonical unchanged; max_output 8192; defaults only if empty. |
+| MOD-06 | Validation | `tests/models.rs`, `tests/config_pi.rs`, `tests/config_kimi.rs`, `tests/preflight.rs` | pass | Claude canonical only; Pi six, Kimi five; invalid exit 2; model 404 exit 2; network warn. |
+| DR-09 | Models | `tests/doctor.rs`, `tests/doctor_network.rs` | pass | Static mapping is derived from each harness's exposure table (Pi 6, Kimi 5, Claude main + four slots); offline doctor reports `6 mapped model(s)` for Pi including `deepseek/deepseek-v4.1-flash`; online model 200/404/network unchanged. |
+
+### T2 matrix (manual)
+
+Recheck 2026-12-09: `TOKENCAMP_API_KEY` is absent and no credentials file
+exists; `api.tokencamp.com` is still unreachable from this machine (TCP 443
+connection timeout), and the tokencamp Base URL remains unprovisioned per
+the release manager's #46 confirmation. SMOKE-01/02 therefore remain
+`blocked`; the release manager accepted the two blocked rows per the issue
+#46 re-acceptance clause as part of the sign-off below. COMPAT-02/03 were
+rerun on 2026-12-09 against the `v0.2.0` binary with synthetic keys in clean
+environments; no new row IDs were added.
+
+| ID | Date | OS/arch | Harness version | Key (masked) | Result | Request ID | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| SMOKE-01 | 2026-12-09 | macOS 13.7.8 x86_64 | Pi 1.8.0 on PATH | — (no real key; Base URL not provisioned) | blocked | — | Rechecked 2026-12-09: still `blocked`; accepted as blocked by the release manager for `v0.2.0` per the issue #46 re-acceptance clause (see the sign-off below). Run in a clean HOME/XDG/PI_CODING_AGENT_DIR with Pi on PATH: `printf '%s' "$TOKENCAMP_API_KEY" \| tcamp login --key-stdin && tcamp pi --no-launch && tcamp pi -- -p 'Reply with exactly TCAMP_SMOKE_OK and nothing else.'` Expect exit 0, `TCAMP_SMOKE_OK` on stdout, no `error:` on stderr, and a single run under $0.01. |
+| SMOKE-02 | 2026-12-09 | macOS 13.7.8 x86_64 | Kimi 2.1.1 on PATH | — (no real key; Base URL not provisioned) | blocked | — | Rechecked 2026-12-09: still `blocked`; accepted as blocked by the release manager for `v0.2.0` per the issue #46 re-acceptance clause (see the sign-off below). Run in a clean HOME/XDG/KIMI_CODE_HOME with Kimi on PATH: `printf '%s' "$TOKENCAMP_API_KEY" \| tcamp login --key-stdin && tcamp kimi --no-launch && tcamp kimi -- -p 'Reply with exactly TCAMP_SMOKE_OK and nothing else.'` Expect exit 0, `TCAMP_SMOKE_OK` on stdout, no `error:` on stderr, and a single run under $0.01. |
+| SMOKE-03 | 2026-11-08 | — | Claude 2.1.316 installed for COMPAT-01 | — | deferred | — | Deferred by SPEC (carried unchanged): trigger is ops adding an anthropic deployment (`deepseek/deepseek-v4.1-flash` or `deepseek/deepseek-v4-pro`, base URL `https://api.deepseek.com/anthropic`); owner is the release manager/ops. When unblocked, run `tcamp claude --no-launch` then `tcamp claude -- -p 'Reply with exactly TCAMP_SMOKE_OK and nothing else.'`. |
+| COMPAT-01 | 2026-11-08 | macOS 13.7.8 x86_64 | Claude 2.1.304 (commit 17ab70404e5b), 2.1.316 (commit cd7ceb459c68) | `sk-...cdef` (synthetic) | pass | — | Carried from the v0.1.0 record below: real Claude Code binaries in clean temp HOME/XDG/`CLAUDE_CONFIG_DIR` with the overlay written and parsed, seeded settings unchanged, shadowing behavior confirmed, no live `/v1/messages` request. v0.2.0 does not touch the Claude adapter, and the suite asserts Claude's slots and written config contain no `v4.1-flash`. |
+| COMPAT-02 | 2026-12-09 | macOS 13.7.8 x86_64 | Pi 1.8.0 (floor 1.4.0) | `sk-...cdef` (synthetic) | pass | — | Real Pi 1.8.0 in a clean temp HOME/XDG/`PI_CODING_AGENT_DIR` with the `v0.2.0` binary. `tcamp pi --no-launch` wrote `models.json` and `settings.json` (the unreachable-API `model_check_failed` warning is the known non-blocking behavior); `pi --list-models --offline` listed all six tokencamp models including `deepseek/deepseek-v4.1-flash` (context 1.0M, max-out 32.8K, thinking: no, images: yes); with a pre-seeded JSONC file containing a `//` comment, a trailing comma, and an unknown provider, the existing entries stayed byte-identical and the tokencamp provider was appended in place; `tcamp pi -- --version` printed 1.8.0. No live request. |
+| COMPAT-03 | 2026-12-09 | macOS 13.7.8 x86_64 | Kimi 2.1.1 (floor = current) | `sk-...cdef` (synthetic) | pass | — | Real Kimi 2.1.1 in a clean temp HOME/`KIMI_CODE_HOME` with the `v0.2.0` binary. `kimi doctor config` reported `config.toml` valid; `kimi provider list --json` showed `type=openai`, exactly five aliases with `maxOutputSize: 8192` each (default `tokencamp/glm-5.3`) and no v4.1-flash alias; `tcamp kimi -- --version` printed 2.1.1. |
+| COMPAT-04 | 2026-11-07 | macOS 13.7.8 x86_64; macOS arm64 + Linux x86_64 CI | n/a | n/a | pass | — | Carried: local `cargo test` covers the generic config path on macOS x86_64 (rerun green 2026-12-09); CI coverage on macos-15 arm64 and ubuntu-latest x86_64 is unchanged. Linux arm64 is not separately covered. |
+| DOC-01 | 2026-11-07 | macOS 13.7.8 x86_64 | n/a | n/a | pass | n/a | Carried; the README whitelist section (v0.1.0 block) governs post-v0.1.0 README coverage. The v0.2.0 README change is version-literal-only (`v0.2`, `TCAMP_VERSION=v0.2.0`), and `tests/docs.rs` is green in the rerun. |
+| DOC-02 | 2026-11-07 | macOS 13.7.8 x86_64 | n/a | n/a | pass | n/a | Carried; quickstart unchanged in v0.2.0. |
+| DOC-03 | 2026-11-07 | macOS 13.7.8 x86_64 | n/a | n/a | pass | n/a | Carried; configuration section unchanged in v0.2.0. |
+| DOC-04 | 2026-11-07 | macOS 13.7.8 x86_64 | n/a | n/a | pass | n/a | Carried; troubleshooting is docs-only and unchanged. |
+| DOC-05 | 2026-11-07 | macOS 13.7.8 x86_64 | n/a | n/a | pass | n/a | Carried; security/limits unchanged in v0.2.0; SECURITY.md still points to Private Vulnerability Reporting (`tests/release_workflow.rs` green). |
+| DOC-06 | 2026-11-07 | macOS 13.7.8 x86_64 | n/a | n/a | pass | n/a | Carried; uninstall is docs-only and unchanged. |
+| DOC-07 | 2026-11-07 | macOS 13.7.8 x86_64 | n/a | n/a | pass | n/a | Carried; README EN/ZH keep the six aligned H2s and glossary/ban rules (`tests/docs.rs` green in the rerun). |
+
+### Pre-sign-off checks
+
+- `release/v0.2.0` merged into `main` as `1967af3` (PR #66); every PR check
+  passed on the identical tree, and the tag is an ancestor of `origin/main`.
+- The tag-triggered release workflow ([run
+  48466394563](https://github.com/0xnicholas/tokencamp-tools/actions/runs/48466394563))
+  is green: the four target builds and their `--version` checks, the full
+  four-archive set with `.sha256` files, `SHA256SUMS`, and `install.sh`, the
+  size/latency gates, and the publish job (release notes extracted from
+  `## [0.2.0]`).
+- SMOKE-01/02 remain blocked (no real tokencamp API key; the Base URL is not
+  provisioned); the release manager accepts both blocked rows per the issue
+  #46 re-acceptance clause below.
+- SMOKE-03 remains deferred by SPEC (ops anthropic deployment); it does not
+  block `v0.2.0`.
+- The repository has no P0/P1 priority labels; the release manager confirms
+  no open P0/P1 remains.
+
+### Release sign-off
+
+Signed by the release manager for `v0.2.0` after explicitly accepting the
+blocked SMOKE-01/02 rows. COMPAT-01..04 and DOC-01..07 are complete; the
+release-time checks are enforced by the tag-triggered workflow, and no open
+P0/P1 remains.
+
+| Role | Name | Date | Tag |
+| --- | --- | --- | --- |
+| Release manager | 0xnicholas | 2026-12-10 | v0.2.0 |
+
+### Release result
+
+- Tag: `v0.2.0` at `1967af3` (merge commit of PR #66).
+- Workflow: [run 48466394563](https://github.com/0xnicholas/tokencamp-tools/actions/runs/48466394563) — `verify`, all four target `build` jobs, and `publish` succeeded.
+- Release: [tcamp 0.2.0](https://github.com/0xnicholas/tokencamp-tools/releases/tag/v0.2.0); normal release (not a prerelease), notes extracted from `## [0.2.0]`.
+- Assets: four `.tar.gz` targets, four `.sha256` files, `SHA256SUMS`, and `install.sh`; `shasum -a 256 -c SHA256SUMS` passed; every archive contains only `tcamp` and `LICENSE`; the x86_64 macOS binary reports `tcamp 0.2.0`.
+- Note: the `main` push CI `test (macos-15)` job was cancelled by GitHub runner capacity; the identical tree passed that job in PR #66, and the tag workflow's `verify` and all four builds succeeded.
+
+## v0.1.0
 
 Environment for the local run: macOS 13.7.8 (Ventura), Intel x86_64, rustc/cargo 1.98.1, stable toolchain plus Rust 1.85.0. CI: `ubuntu-latest` x86_64 and `macos-15` arm64; the release workflow builds `x86_64-apple-darwin` on `macos-15-intel`. The SPEC matrix totals 121 rows: 107 T1 rows are in the T1 table below and 14 T2 rows (SMOKE 3, COMPAT 4, DOC 7) are in the T2 table. T2 is manual and cannot be completed by the deterministic suite. SMOKE requires a real tokencamp API key and a real Harness; COMPAT uses real Harness binaries and, because it makes no live request, a synthetic key.
 
 Dates: the T1 and DOC rows dated 2026-11-07 are carried from the prior run; the T1 re-measurement and the COMPAT rows were executed on 2026-11-08. Code tip: `integration/v1` at `896c25e`; CI run 42476228862 on `27bc471` is green. The checklist is signed below for `v0.1.0`; the release manager explicitly accepted the blocked SMOKE-01/02 rows because no real tokencamp API key or reachable API was available. SMOKE-01/02 were rechecked on 2026-12-05 at `main` `3e3ab2c` and remain blocked (see the T2 matrix).
 
-Result vocabulary: `pass` means the row's full expected behavior was executed locally and passed; `partial` means part of the row was executed locally and the remainder is release-only or has no direct test; `skipped` means the row requires a tag/release and was not executed; `blocked` means a required prerequisite is missing; `deferred` means the SPEC explicitly defers the row; `fail` means an executed check failed. Release-only portions are called out in Notes.
-
-## Local T1 run
+### Local T1 run
 
 | Command | Result | Measurement / note |
 | --- | --- | --- |
@@ -35,9 +155,9 @@ CI for the integration tip (`integration/v1` `896c25e`, workflow run [4237233835
 
 The current `integration/v1` workflow uses `macos-15` (arm64), not `macos-14`; `b3e0853` replaced the label because `macos-14` jobs are cancelled before a runner is assigned. The earlier run on `1dde819` was cancelled while the macOS jobs were queued, so it is not used as evidence. The draft PR is #31 (`integration/v1` -> `main`). This checklist change is docs-only; the CI results above cover code tip `896c25e` and docs tip `e73bdf4`.
 
-## T1 matrix
+### T1 matrix
 
-The canonical matrix, including each row's tier, precondition/fixture, action, and expected result, is `SPEC.md` section 5. This table records the executed result and concrete evidence for every row. `SPEC.md` assembles the decision set from #17 and the canonical matrix from #13; a scan finds no `TBD`/`TODO`/`待定` decision markers (the only match is the statement that none are allowed). PKG-06 and PKG-07 were updated from `skipped` to `pass` after the `v0.1.0` tag workflow ran; the Notes column preserves the sign-off context.
+The canonical matrix, including each row's tier, precondition/fixture, action, and expected result, is `SPEC.md` section 5. This table records the executed result and concrete evidence for every row. `SPEC.md` assembles the decision set from #17 and the canonical matrix from #13; a scan finds no `TBD`/`TODO`/`待定` decision markers (the only match is the statement that none are allowed). PKG-06 and PKG-07 were updated from `skipped` to `pass` after the `v0.1.0` tag workflow ran; the Notes column preserves the sign-off context. The v0.1.0 evidence below predates the catalog increment: the model-count rows (CFG-PI-03/08, CFG-KIMI-02/07, MOD-01/04/06, DR-09) record five Pi models and were re-executed for `v0.2.0` in the block above.
 
 | ID | Tier | Area | Evidence | Result | Notes |
 | --- | --- | --- | --- | --- | --- |
@@ -87,19 +207,19 @@ The canonical matrix, including each row's tier, precondition/fixture, action, a
 | CFG-CL-08 | T1 | Models/flags | `tests/config_claude.rs` | pass | --model only main slot; invalid exit 2; no modelPicker/custom/small-fast keys. |
 | CFG-PI-01 | T1 | File/path | `tests/config_pi.rs` | pass | PI_CODING_AGENT_DIR/fallback; $schema+providers; no project file. |
 | CFG-PI-02 | T1 | Provider | `tests/config_pi.rs` | pass | Provider fields and compat flags exact. |
-| CFG-PI-03 | T1 | Models/defaults | `tests/config_pi.rs` | pass | Five models, context/maxTokens, no cost; default only if missing/empty. |
+| CFG-PI-03 | T1 | Models/defaults | `tests/config_pi.rs` | pass | Five models, context/maxTokens, no cost; default only if missing/empty. Re-executed for `v0.2.0` with six models (see the v0.2.0 block). |
 | CFG-PI-04 | T1 | JSONC preserve | `tests/config_pi.rs` | pass | Comments/trailing commas/order preserved; unrepresentable JSONC aborts. |
 | CFG-PI-05 | T1 | Ownership | `tests/config_pi.rs` | pass | Unowned conflict; force backup+adopt; manifest ownership/hash; drift; uninstall. |
 | CFG-PI-06 | T1 | Shadowing | `tests/shadowing.rs` | pass | auth.json tokencamp/corrupt blocks; values untouched. |
 | CFG-PI-07 | T1 | Binary/version | `tests/config_pi.rs`, `tests/doctor.rs` | pass | Fake pi 1.3.x/1.4.0; missing binary; doctor warn; launch continues below floor. |
-| CFG-PI-08 | T1 | Models/tool loop | `tests/config_pi.rs`, `tests/mock_pi.rs` | pass | Five models/aliases; openai-completions; two-round tool loop in mock_pi. |
+| CFG-PI-08 | T1 | Models/tool loop | `tests/config_pi.rs`, `tests/mock_pi.rs` | pass | Five models/aliases; openai-completions; two-round tool loop in mock_pi. Re-executed for `v0.2.0` with six models (see the v0.2.0 block). |
 | CFG-KIMI-01 | T1 | File/provider | `tests/config_kimi.rs` | pass | KIMI_CODE_HOME/fallback; provider type/base_url/api_key_env. |
-| CFG-KIMI-02 | T1 | Models | `tests/config_kimi.rs` | pass | Five aliases, canonical model, context 1048576/262144, max_output 8192; default only if missing. |
+| CFG-KIMI-02 | T1 | Models | `tests/config_kimi.rs` | pass | Five aliases, canonical model, context 1048576/262144, max_output 8192; default only if missing. Re-executed for `v0.2.0` (see the v0.2.0 block). |
 | CFG-KIMI-03 | T1 | TOML preserve | `tests/config_kimi.rs` | pass | TOML comments/blank lines/table order preserved; no marker comments. |
 | CFG-KIMI-04 | T1 | Literal key | `tests/config_kimi.rs` | pass | Owned literal key backed up/removed; unowned conflict until force; never printed. |
 | CFG-KIMI-05 | T1 | Ownership | `tests/config_kimi.rs` | pass | Unowned conflict; force adopt; manifest; drift; uninstall. |
 | CFG-KIMI-06 | T1 | Binary/version | `tests/config_kimi.rs`, `tests/doctor.rs` | pass | Fake kimi 2.1.0/2.1.1; missing binary; doctor warn; launch uses -m alias. |
-| CFG-KIMI-07 | T1 | Models/tool loop | `tests/config_kimi.rs`, `tests/mock_kimi.rs` | pass | Five aliases; type=openai; /v1/chat/completions; two-round tool loop in mock_kimi. |
+| CFG-KIMI-07 | T1 | Models/tool loop | `tests/config_kimi.rs`, `tests/mock_kimi.rs` | pass | Five aliases; type=openai; /v1/chat/completions; two-round tool loop in mock_kimi. Re-executed for `v0.2.0` (see the v0.2.0 block). |
 | CLI-01 | T1 | Command tree | `tests/cli.rs` | pass | Command tree; bare run help+detected; no codex/opencode/env. |
 | CLI-02 | T1 | Flags/passthrough | `tests/cli.rs` | pass | --json+launch conflict; -- passthrough; unknown flag hint. |
 | CLI-03 | T1 | First run | `tests/cli_tty.rs`, `tests/config_tty.rs` | pass | TTY hidden key -> probe -> Write it? -> exec; non-TTY missing key exit 2; --no-launch no prompt. |
@@ -122,16 +242,16 @@ The canonical matrix, including each row's tier, precondition/fixture, action, a
 | DR-06 | T1 | Harness binary | `tests/doctor.rs` | pass | Unselected skip; missing warn; below floor warn; version probe fail; floors 2.1.304/1.4.0/2.1.1. |
 | DR-07 | T1 | Config/ownership/backups | `tests/doctor.rs` | pass | Unconfigured skip; parse/unwritable/missing target/symlink fail; manifest/drift/backup warnings. |
 | DR-08 | T1 | Shadowing/messages | `tests/doctor.rs`, `tests/shadowing.rs` | pass | Claude/Pi/Kimi shadowing; Claude messages default warn/verify statuses. |
-| DR-09 | T1 | Models | `tests/doctor.rs`, `tests/doctor_network.rs` | pass | Offline static mapping complete; online model 200/404/network. |
+| DR-09 | T1 | Models | `tests/doctor.rs`, `tests/doctor_network.rs` | pass | Offline static mapping complete; online model 200/404/network. Re-executed for `v0.2.0` with the exposure-table mapping (see the v0.2.0 block). |
 | DR-10 | T1 | Exit/filter | `tests/doctor.rs` | pass | Exit 0/1; usage 2; harness filter only harness blocks; invalid/repeat 2. |
 | DR-11 | T1 | JSON shape | `tests/doctor_json.rs` | pass | One object; ok==fail 0; key.verified null offline; checks[] fields; summary. |
 | DR-12 | T1 | Preflight | `tests/preflight.rs` | pass | Preflight budget 2s; only relevant checks; 404 exit 2; network warn; --no-launch/--dry-run. |
-| MOD-01 | T1 | Static table | `tests/models.rs` | pass | Static Claude slot mapping; Pi/Kimi five models; context/output table. |
+| MOD-01 | T1 | Static table | `tests/models.rs` | pass | Static Claude slot mapping; Pi/Kimi five models; context/output table. Re-executed for `v0.2.0` with Pi six (see the v0.2.0 block). |
 | MOD-02 | T1 | Claude slots | `tests/config_claude.rs` | pass | Four ANTHROPIC_DEFAULT_*; no auto/preset/family; min window/32768 output. |
 | MOD-03 | T1 | Pi fields | `tests/config_pi.rs` | pass | Pi provider/models fields; no cost; defaults only if empty. |
-| MOD-04 | T1 | Kimi fields | `tests/config_kimi.rs` | pass | Kimi aliases/canonical; max_output 8192; defaults only if empty. |
+| MOD-04 | T1 | Kimi fields | `tests/config_kimi.rs` | pass | Kimi aliases/canonical; max_output 8192; defaults only if empty. Re-executed for `v0.2.0` (see the v0.2.0 block). |
 | MOD-05 | T1 | Precedence | `tests/models.rs`, `tests/config_claude.rs`, `tests/config_pi.rs`, `tests/config_kimi.rs` | pass | --model > env > default; empty env ignored; launch-only, config unchanged. |
-| MOD-06 | T1 | Validation | `tests/models.rs`, `tests/config_pi.rs`, `tests/config_kimi.rs`, `tests/preflight.rs` | pass | Claude canonical only; Pi/Kimi five; invalid exit 2; model 404 exit 2; network warn. |
+| MOD-06 | T1 | Validation | `tests/models.rs`, `tests/config_pi.rs`, `tests/config_kimi.rs`, `tests/preflight.rs` | pass | Claude canonical only; Pi/Kimi five; invalid exit 2; model 404 exit 2; network warn. Re-executed for `v0.2.0` with Pi six (see the v0.2.0 block). |
 | PKG-01 | T1 | Crate | `tests/packaging.rs` | pass | Single package; edition 2024, MSRV 1.85, Apache-2.0, bin tcamp, release profile, lockfile. |
 | PKG-02 | T1 | Targets | `.github/workflows/release.yml`, `tests/release_workflow.rs` | partial | Only the host x86_64-apple-darwin target was built, packaged, and `--version` checked locally. The other three targets and their `--version` checks run in the tag-triggered release workflow. |
 | PKG-03 | T1 | Assets | `tests/packaging.rs` | partial | Local host archive contains only tcamp+LICENSE, `.sha256` and two-space `SHA256SUMS`; the full four-archive set is only produced at release time. |
@@ -149,7 +269,7 @@ The canonical matrix, including each row's tier, precondition/fixture, action, a
 | NEG-03 | T1 | No proxy/wrapper | `tests/config_claude.rs`, `tests/config_pi.rs`, `tests/config_kimi.rs`, `tests/nfr.rs` | pass | No wrapper/proxy/shell profile/project config/keyring/hot rotation; NFR source audit. |
 | NEG-04 | T1 | Platform/pro | `tests/packaging.rs`, `tests/perf.rs`, `.github/workflows/release.yml` | pass | No Windows artifacts; install.sh exits 2; no tokencamp-pro coupling/GUI/telemetry. |
 
-## T2 matrix (manual)
+### T2 matrix (manual)
 
 Local runs on 2026-11-08 could not reach `https://api.tokencamp.com`; all model existence checks timed out and were emitted as non-blocking `model_check_failed` warnings. No live chat request succeeded.
 
@@ -172,7 +292,7 @@ Recheck 2026-12-05 (post-release carry-over, issue #46): `TOKENCAMP_API_KEY` is 
 | DOC-06 | 2026-11-07 | macOS 13.7.8 x86_64 | n/a | n/a | pass | n/a | Uninstall section covers cleanup, keeping credentials/backups, `rm "$(command -v tcamp)"`, and no updater. |
 | DOC-07 | 2026-11-07 | macOS 13.7.8 x86_64 | n/a | n/a | pass | n/a | README EN/ZH have eight aligned H2 sections; GLOSSARY terms are used, banned synonyms are absent (`tests/docs.rs`), and CLI output stays English. |
 
-## README/docs whitelist (post-v0.1.0)
+### README/docs whitelist (post-v0.1.0)
 
 `README.md` and `README.zh-CN.md` are entry points to the docs site; `docs.tokencamp.com` is the sole authority for user-facing facts. The README review on 2026-11-14 checked the seven-item duplication whitelist; nothing else from the docs site is repeated.
 
@@ -186,15 +306,15 @@ Recheck 2026-12-05 (post-release carry-over, issue #46): `TOKENCAMP_API_KEY` is 
 | 6 | no updater, re-run the installer | Install | Reference › Uninstall |
 | 7 | not signed or notarized | Install | Start › Install |
 
-The README H2 set is Documentation, Install, Quickstart, Configuration, Security, License; Troubleshooting, Known limitations, and Uninstall are docs-only. The v0.1 corrections C2 (Pi `settings.json` with `defaultProvider`/`defaultModel`) and C3 (a pre-existing literal key is kept in the `0600` pre-change backup) are stated in the retained sections; C4, C5, C8, and C12 were removed together with their sections and remain documented on the docs site. `cargo test --test docs` asserts the H2 parity, the three top-level and per-section docs links, the whitelist entries, and the absence of the removed sections. This section supersedes the README coverage recorded in DOC-01..DOC-07 for releases after v0.1.0: DOC-07's "eight aligned H2 sections" describes the v0.1.0 README, while the post-v0.1.0 README has the six H2s listed above.
+The README H2 set is Documentation, Install, Quickstart, Configuration, Security, License; Troubleshooting, Known limitations, and Uninstall are docs-only. The v0.1 corrections C2 (Pi `settings.json` with `defaultProvider`/`defaultModel`) and C3 (a pre-existing literal key is kept in the `0600` pre-change backup) are stated in the retained sections; C4, C5, C8, and C12 were removed together with their sections and remain documented on the docs site. `cargo test --test docs` asserts the H2 parity, the three top-level and per-section docs links, the whitelist entries, and the absence of the removed sections. This section supersedes the README coverage recorded in DOC-01..DOC-07 for releases after v0.1.0: DOC-07's "eight aligned H2 sections" describes the v0.1.0 README, while the post-v0.1.0 README has the six H2s listed above. The whitelist's pin example tracks the current release (`TCAMP_VERSION=v0.2.0` as of `v0.2.0`).
 
-## Known deviations
+### Known deviations
 
 - Resolved 2026-11-14: the SPEC now names `macos-15` (arm64) for PR CI and `macos-15-intel` for the x86_64 macOS release build. The earlier `macos-14` label was replaced because those jobs were cancelled before runner assignment.
 - The SPEC evidence paths `tests/config_common.rs` and `tests/cli_json.rs` do not exist as standalone files; their coverage is distributed across the adapter suites and `tests/cli.rs`, `tests/doctor_json.rs`, `tests/auth.rs`, `tests/status.rs`, and `tests/config_claude.rs`, as noted row by row.
 - T2 smoke, real-Harness compatibility, documentation review, and release-manager sign-off remain manual; they are not part of the deterministic suite. COMPAT-01..04 and DOC-01..07 are recorded above; SMOKE-01/02 were explicitly accepted as blocked for `v0.1.0` by the release manager.
 
-## Outstanding before sign-off
+### Outstanding before sign-off
 
 - The Pi and Kimi smoke rows remain blocked on a real tokencamp API key and on reachability of `https://api.tokencamp.com`; they were explicitly accepted for `v0.1.0` and must still be run in a clean HOME on the next available release machine.
 - The Claude compatibility row is complete; no live `/v1/messages` request was required.
@@ -205,7 +325,7 @@ The README H2 set is Documentation, Install, Quickstart, Configuration, Security
 
 Post-release status (2026-11-14): PR #31 is merged, `v0.1.0` is tagged at `2b2e348`, and workflow run 42477876200 completed `verify`, all four target builds, and `publish`. The tag-only items above are therefore evidenced; SMOKE-01/02 remain accepted as blocked and SMOKE-03 remains deferred. Recheck 2026-12-05 (issue #46): SMOKE-01/02 remain blocked — the tokencamp Base URL is not yet provisioned; the release manager explicitly re-accepted the two blocked rows (evidence in the T2 matrix intro).
 
-## Release sign-off
+### Release sign-off
 
 Signed by the release manager for `v0.1.0` after explicitly accepting the blocked SMOKE-01/02 rows. COMPAT-01..04 and DOC-01..07 are complete; the release-time checks are enforced by the tag-triggered workflow, and no open P0/P1 remains.
 
@@ -213,7 +333,7 @@ Signed by the release manager for `v0.1.0` after explicitly accepting the blocke
 | --- | --- | --- | --- |
 | Release manager | 0xnicholas | 2026-11-08 | v0.1.0 |
 
-## Release result
+### Release result
 
 - Tag: `v0.1.0` at `2b2e348` (merge commit of PR #31).
 - Workflow: [run 42477876200](https://github.com/0xnicholas/tokencamp-tools/actions/runs/42477876200) — `verify`, all four target `build` jobs, and `publish` succeeded.

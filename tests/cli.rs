@@ -15,7 +15,7 @@ fn version_prints_package_version() {
         .arg("--version")
         .assert()
         .success()
-        .stdout("tcamp 0.1.0\n")
+        .stdout("tcamp 0.2.0\n")
         .stderr("");
 }
 
