@@ -118,13 +118,22 @@ pub fn experimental_note() -> String {
     )
 }
 
+/// A launcher flag that reselects or resets the harness profile. Both the
+/// space-separated and `--flag=value` spellings must be caught: dsh parses
+/// the latter as the same option and `--from-default-profile=web` rewrites
+/// the profile just like the spaced form.
+fn is_reserved_profile_flag(argument: &str) -> bool {
+    argument == "--profile"
+        || argument == "--from-default-profile"
+        || argument.starts_with("--profile=")
+        || argument.starts_with("--from-default-profile=")
+}
+
 pub fn guard_passthrough(args: &[OsString]) -> Result<(), TcampError> {
-    let reserved = args.iter().any(|argument| {
-        matches!(
-            argument.to_str(),
-            Some("--profile") | Some("--from-default-profile")
-        )
-    });
+    let reserved = args
+        .iter()
+        .filter_map(|argument| argument.to_str())
+        .any(is_reserved_profile_flag);
     if reserved {
         return Err(TcampError::usage(
             "--profile and --from-default-profile cannot be passed through to dsh",

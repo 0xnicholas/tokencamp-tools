@@ -683,12 +683,23 @@ fn profile_and_from_default_profile_are_rejected_after_the_separator() {
     env.fake_dsh("0.2.2-rc.1");
     env.fake_node("v24.9.0");
 
-    for reserved in ["--profile", "--from-default-profile"] {
-        let output = run(&env, &["dsh", "--", reserved, "tokencamp"]);
+    // dsh accepts both the spaced and the `--flag=value` spelling; the latter
+    // must be caught too, because `--from-default-profile=web` rewrites the
+    // profile exactly like the spaced form.
+    for reserved in [
+        vec!["--profile", "tokencamp"],
+        vec!["--from-default-profile", "web"],
+        vec!["--profile=other"],
+        vec!["--from-default-profile=web"],
+    ] {
+        let mut args = vec!["dsh", "--"];
+        args.extend(reserved.iter().copied());
+        let output = run(&env, &args);
         assert_eq!(
             output.status.code(),
             Some(2),
-            "{reserved}: {}",
+            "{}: {}",
+            reserved.join(" "),
             stderr(&output)
         );
         let err = stderr(&output);
@@ -700,7 +711,8 @@ fn profile_and_from_default_profile_are_rejected_after_the_separator() {
         );
         assert!(
             !env.bin_dir.join("dsh.args").exists(),
-            "dsh must not launch for {reserved}"
+            "dsh must not launch for {}",
+            reserved.join(" ")
         );
     }
 }
