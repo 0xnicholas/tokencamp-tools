@@ -1438,10 +1438,10 @@ fn inspect_ownership(
                         .first()
                         .map(String::as_str)
                         .unwrap_or(dsh::DEFAULT_MODEL);
-                    // The patch already parsed to reach this state, so the
-                    // re-parse cannot fail; a surprise error reads as clean.
-                    dsh::semantic_drift(probe.contents.as_deref(), path, baseline)
-                        .unwrap_or(false)
+                    match dsh::semantic_drift(probe.contents.as_deref(), path, baseline) {
+                        Ok(drifted) => drifted,
+                        Err(error) => return dsh_drift_warn(error, &target_label(probe)),
+                    }
                 }
                 _ => probe.contents.as_deref().is_some_and(|contents| {
                     entry
@@ -1494,6 +1494,23 @@ fn inspect_ownership(
             }
         }
     }
+}
+
+/// The honest row for a dsh drift judgment that failed to run. The patch has
+/// already parsed to reach the configured state (an unparseable patch fails
+/// the config check as `config_unreadable` before drift is judged), so an
+/// error here is an internal inconsistency — surfaced as the `config_drift`
+/// warn with the underlying reason instead of being read as "unmodified".
+fn dsh_drift_warn(error: TcampError, label: &str) -> Check {
+    Check::new(
+        "harness.dsh.config",
+        "harness",
+        Some(dsh::HARNESS_ID),
+        Status::Warn,
+        format!("could not judge drift in {label}: {error}"),
+    )
+    .with_hint("review the file; the next configure overwrites managed fields")
+    .with_code("config_drift")
 }
 
 fn conflict_message(harness: Harness, probe: &TargetProbe) -> String {
@@ -2189,4 +2206,61 @@ fn print_check<W: Write>(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dsh_drift_judgment_failure_surfaces_as_the_drift_warn() {
+        // Two YAML documents are not a patch list: a judgment failure, which
+        // must never be read as "the file is clean".
+        let unparseable: &[u8] = b"- a\n---\n- b\n";
+        let error = dsh::semantic_drift(
+            Some(unparseable),
+            Path::new("cordis.patch.yml"),
+            "deepseek/deepseek-v4.1-flash",
+        )
+        .expect_err("a failed drift judgment");
+        let check = dsh_drift_warn(error, "cordis.patch.yml");
+        assert_eq!(check.id, "harness.dsh.config");
+        assert_eq!(check.status, Status::Warn);
+        assert_eq!(check.code.as_deref(), Some("config_drift"));
+        assert!(
+            check
+                .message
+                .contains("could not judge drift in cordis.patch.yml"),
+            "{}",
+            check.message
+        );
+        assert!(
+            check.message.contains("not valid YAML or not a patch list"),
+            "{}",
+            check.message
+        );
+        assert_eq!(
+            check.hint.as_deref(),
+            Some("review the file; the next configure overwrites managed fields")
+        );
+    }
+
+    #[test]
+    fn the_dsh_drift_judgment_still_passes_clean_and_drifted_through() {
+        let path = Path::new("cordis.patch.yml");
+        let baseline = "deepseek/deepseek-v4.1-flash";
+        // The desired state for another model is drift against the baseline
+        // selection; the same bytes judge clean against their own model.
+        let changed = String::from_utf8(
+            dsh::merge_patch(None, path, "https://api.example.com", "zhipu/glm-5.3")
+                .expect("the canonical patch builds"),
+        )
+        .expect("UTF-8");
+        let drifted = dsh::semantic_drift(Some(changed.as_bytes()), path, baseline)
+            .expect("a parseable patch always judges");
+        assert!(drifted);
+        let clean = dsh::semantic_drift(Some(changed.as_bytes()), path, "zhipu/glm-5.3")
+            .expect("a parseable patch always judges");
+        assert!(!clean);
+    }
 }
