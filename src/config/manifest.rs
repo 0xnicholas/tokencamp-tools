@@ -97,6 +97,18 @@ impl Manifest {
         Ok(manifest)
     }
 
+    /// The entry managing the config target at `configured`, if any. The
+    /// lookup key is the resolved absolute path, exactly how [`Manifest::save`]
+    /// records entries and [`is_managed`] checks them; ownership queries
+    /// belong here so callers never re-derive manifest keys.
+    pub fn entry_for(&self, configured: &Path) -> Result<Option<&ManifestEntry>, TcampError> {
+        let key = config_fs::resolve_target(configured)?
+            .path
+            .display()
+            .to_string();
+        Ok(self.targets.get(&key))
+    }
+
     pub fn save(&self) -> Result<(), TcampError> {
         if cfg!(debug_assertions) && env::var_os("TCAMP_TEST_FAIL_MANIFEST_WRITE").is_some() {
             return Err(TcampError::io(

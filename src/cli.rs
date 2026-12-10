@@ -1385,12 +1385,11 @@ impl ConfigureFlow for DshFlow {
         let paths = self.paths.as_ref().expect("paths resolved");
         let existing = config::read_target(&paths.patch)?;
         let manifest = config::manifest::Manifest::load()?;
-        let key = existing.resolved.path.display().to_string();
         let model = &self.selection.as_ref().expect("model resolved").model;
         dsh::inspect_models(
             existing.contents.as_deref(),
             paths,
-            manifest.targets.get(&key),
+            manifest.entry_for(&existing.resolved.path)?,
             args.force,
             model,
             self.skeleton_generated,
