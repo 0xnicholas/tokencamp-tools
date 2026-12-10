@@ -247,6 +247,7 @@ pub struct FakeHarness {
     path: PathBuf,
     args_log: PathBuf,
     env_log: PathBuf,
+    invocations_log: PathBuf,
 }
 
 impl FakeHarness {
@@ -262,6 +263,7 @@ impl FakeHarness {
         let path = bin_dir.join("dsh");
         let args_log = bin_dir.join("dsh.args");
         let env_log = bin_dir.join("dsh.env");
+        let invocations_log = bin_dir.join("dsh.invocations");
         let package_json = shell_quote_str(DSH_PACKAGE_JSON);
         let script = format!(
             "#!/bin/sh\n\
@@ -271,8 +273,10 @@ impl FakeHarness {
                exit 0\n\
              fi\n\
              printf '%s\\n' \"$@\" > {args}\n\
+             printf '%s\\n' \"$*\" >> {invocations}\n\
              /usr/bin/env > {env}\n\
              if [ \"$#\" -eq 5 ] && [ \"${{1:-}}\" = \"--profile\" ] && [ \"${{2:-}}\" = \"tokencamp\" ] && [ \"${{3:-}}\" = \"--from-default-profile\" ] && [ \"${{4:-}}\" = \"web\" ] && [ \"${{5:-}}\" = \"--dump-config\" ]; then\n\
+               if [ -n \"${{DSH_TEST_SKELETON_SLEEP:-}}\" ]; then /bin/sleep \"${{DSH_TEST_SKELETON_SLEEP}}\"; fi\n\
                printf '%s\\n' 'dsh skeleton stderr must not reach tcamp users' >&2\n\
                if [ '{exit_code}' = '0' ]; then\n\
                  /bin/mkdir -p {profile}\n\
@@ -285,6 +289,7 @@ impl FakeHarness {
              exit {exit_code}\n",
             version = shell_quote_str(version),
             args = shell_quote_path(&args_log),
+            invocations = shell_quote_path(&invocations_log),
             env = shell_quote_path(&env_log),
             exit_code = exit_code,
             profile = shell_quote_path(profile),
@@ -297,6 +302,7 @@ impl FakeHarness {
             path,
             args_log,
             env_log,
+            invocations_log,
         }
     }
 
@@ -304,6 +310,7 @@ impl FakeHarness {
         let path = bin_dir.join(name);
         let args_log = bin_dir.join(format!("{name}.args"));
         let env_log = bin_dir.join(format!("{name}.env"));
+        let invocations_log = bin_dir.join(format!("{name}.invocations"));
         let script = format!(
             "#!/bin/sh\n\
              set -eu\n\
@@ -312,10 +319,12 @@ impl FakeHarness {
                exit 0\n\
              fi\n\
              printf '%s\\n' \"$@\" > {args}\n\
+             printf '%s\\n' \"$*\" >> {invocations}\n\
              /usr/bin/env > {env}\n\
              exit {exit_code}\n",
             version = shell_quote_str(version_line),
             args = shell_quote_path(&args_log),
+            invocations = shell_quote_path(&invocations_log),
             env = shell_quote_path(&env_log),
         );
         fs::write(&path, script).expect("write fake harness");
@@ -325,6 +334,7 @@ impl FakeHarness {
             path,
             args_log,
             env_log,
+            invocations_log,
         }
     }
 
@@ -338,6 +348,13 @@ impl FakeHarness {
 
     pub fn args(&self) -> Vec<String> {
         read_lines(&self.args_log)
+    }
+
+    /// Every non-`--version` invocation, one argv line per call. Unlike
+    /// [`FakeHarness::args`], which keeps only the latest call, this records
+    /// how many times tcamp invoked the fake.
+    pub fn invocations(&self) -> Vec<String> {
+        read_lines(&self.invocations_log)
     }
 
     pub fn env_value(&self, key: &str) -> Option<String> {

@@ -569,6 +569,7 @@ fn run_configure<F: ConfigureFlow>(
     // the skeleton happens before tcamp writes the patch.
     let flow_changes = flow.prepare_skeleton(&args, json, &mut warnings)?;
 
+    let converge_lock = flow.take_converge_lock();
     // The desired/inspect closures borrow `flow` and `connection`; drop them
     // once converge is done so the later flow hooks can take `flow` mutably.
     let outcome = {
@@ -582,6 +583,7 @@ fn run_configure<F: ConfigureFlow>(
             dry_run: args.dry_run,
             prompt,
             inspect: &inspect,
+            lock: converge_lock,
         })?
     };
     warnings.extend(outcome.warnings.clone());
@@ -751,6 +753,14 @@ trait ConfigureFlow {
         _warnings: &mut Vec<Warning>,
     ) -> Result<Vec<ChangeReport>, TcampError> {
         Ok(Vec::new())
+    }
+
+    /// A lock the flow already holds for [`Self::primary_target`]. dsh takes
+    /// the patch lock before generating its skeleton and keeps it through
+    /// converge so two fresh runs cannot race dsh's template command; every
+    /// other flow returns `None` and converge takes the lock itself.
+    fn take_converge_lock(&mut self) -> Option<config::lock::LockGuard> {
+        None
     }
 
     /// Ownership/manifest preflight before writing; skipped on dry-run.
@@ -1088,6 +1098,7 @@ impl ConfigureFlow for PiFlow {
             dry_run: args.dry_run,
             prompt: false,
             inspect: &inspect,
+            lock: None,
         })?;
         warnings.extend(settings_outcome.warnings.clone());
 
@@ -1225,6 +1236,10 @@ struct DshFlow {
     /// converge-time ownership inspection must then skip the unowned-profile
     /// conflict, because the fresh skeleton looks exactly like one.
     skeleton_generated: bool,
+    /// The patch lock held across the skeleton generation and the converge
+    /// write, so a concurrent fresh run waits instead of invoking dsh's
+    /// template command on the same still-missing directory.
+    skeleton_lock: Option<config::lock::LockGuard>,
 }
 
 impl DshFlow {
@@ -1312,10 +1327,26 @@ impl ConfigureFlow for DshFlow {
                 diff: String::new(),
             }]);
         }
+        // Two fresh runs would both see the missing directory and invoke
+        // dsh's template command, and dsh itself fails the loser. Take the
+        // patch lock before the re-check and keep it through converge: the
+        // loser waits here, then observes the winner's manifest entry
+        // instead of an unowned profile.
+        let lock_target = config::resolve_target(&paths.patch)?.path;
+        let guard = config::lock::acquire(self.harness().id(), &lock_target)?;
+        if !self.profile_missing() {
+            self.skeleton_lock = Some(guard);
+            return Ok(Vec::new());
+        }
         let binary = dsh::require_binary(&paths)?;
         dsh::generate_skeleton(&paths, &binary, warnings)?;
         self.skeleton_generated = true;
+        self.skeleton_lock = Some(guard);
         Ok(Vec::new())
+    }
+
+    fn take_converge_lock(&mut self) -> Option<config::lock::LockGuard> {
+        self.skeleton_lock.take()
     }
 
     fn precheck_write(&self, args: &HarnessArgs) -> Result<(), TcampError> {

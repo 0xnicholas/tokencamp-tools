@@ -1485,6 +1485,55 @@ fn concurrent_runs_serialize_on_the_dsh_lock() {
 }
 
 #[test]
+fn a_concurrent_fresh_run_waits_for_the_skeleton_and_never_reruns_it() {
+    let env = TestEnv::new();
+    let server = model_server();
+    env.login(&server.url(""), KEY);
+    let dsh = env.fake_dsh("0.2.2-rc.1");
+    env.fake_node("v24.9.0");
+
+    // The holder stalls inside dsh's template command while holding the
+    // patch lock; the runner must wait on dsh-cordis.patch.yml.lock instead
+    // of invoking the template a second time on the still-missing profile.
+    let mut holder = env.std_command();
+    holder
+        .args(["dsh", "--no-launch", "--yes"])
+        .env("DSH_TEST_SKELETON_SLEEP", "1")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut holder = holder.spawn().expect("spawn the skeleton holder");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+
+    let runner = env
+        .std_command()
+        .args(["dsh", "--no-launch", "--yes"])
+        .env("DSH_TEST_SKELETON_SLEEP", "1")
+        .output()
+        .expect("run the concurrent tcamp");
+    assert_eq!(runner.status.code(), Some(0), "stderr: {}", stderr(&runner));
+    assert!(holder.wait().expect("wait for the holder").success());
+
+    let invocations = dsh.invocations();
+    assert_eq!(
+        invocations.len(),
+        1,
+        "only the lock holder may run dsh's template: {invocations:?}"
+    );
+    assert!(
+        invocations[0].contains("--from-default-profile"),
+        "the one invocation is the skeleton: {invocations:?}"
+    );
+    let entries = parse_patch(&env);
+    assert_eq!(
+        entries.len(),
+        2,
+        "the losing run converges without a skeleton"
+    );
+    let manifest = fs::read_to_string(manifest_path(&env)).expect("manifest");
+    assert!(manifest.contains("harness = \"dsh\""), "{manifest}");
+}
+
+#[test]
 fn manifest_records_the_full_ownership_entry_and_stays_backward_compatible() {
     let env = TestEnv::new();
     env.create_web_profile();

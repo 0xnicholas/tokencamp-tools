@@ -49,6 +49,12 @@ pub struct Request<'a> {
     pub dry_run: bool,
     pub prompt: bool,
     pub inspect: &'a InspectFn<'a>,
+    /// A lock the caller already holds for this target. The dsh skeleton
+    /// takes the patch lock before generating the harness profile and keeps
+    /// it through this converge, so two fresh runs cannot race dsh's
+    /// template command; every other caller passes `None` and converge takes
+    /// the lock itself.
+    pub lock: Option<lock::LockGuard>,
 }
 
 #[derive(Debug, Clone)]
@@ -61,7 +67,7 @@ pub struct Outcome {
     pub declined: bool,
 }
 
-pub fn converge(request: Request<'_>) -> Result<Outcome, TcampError> {
+pub fn converge(mut request: Request<'_>) -> Result<Outcome, TcampError> {
     let mut existing = fs::read_target(&request.target)?;
     let mut desired = (request.desired)(&existing)?;
 
@@ -107,7 +113,10 @@ pub fn converge(request: Request<'_>) -> Result<Outcome, TcampError> {
         }
     }
 
-    let _lock = lock::acquire(request.harness, &existing.resolved.path)?;
+    let _lock = match request.lock.take() {
+        Some(lock) => lock,
+        None => lock::acquire(request.harness, &existing.resolved.path)?,
+    };
     let mut retried = false;
     loop {
         let latest = fs::read_target(&request.target)?;
