@@ -641,3 +641,619 @@ fn a_second_uninstall_is_a_quiet_no_op() {
     );
     assert!(env.credentials_path().exists());
 }
+
+// --- dsh ----------------------------------------------------------------
+
+fn dsh_manifest_path(env: &TestEnv) -> PathBuf {
+    env.xdg_config.join("tokencamp/managed.toml")
+}
+
+/// An owned dsh profile with the two managed entries and user content around
+/// them: the state every default-uninstall scenario starts from.
+fn configure_dsh(env: &TestEnv) -> MockServer {
+    env.create_web_profile();
+    adopt_dsh(env)
+}
+
+/// Adopt an existing harness profile: the `--force` configure that makes the
+/// unowned dsh profile tcamp-managed.
+fn adopt_dsh(env: &TestEnv) -> MockServer {
+    let server = model_server();
+    env.login(&server.url(""), KEY);
+    let output = run(env, &["dsh", "--no-launch", "--force"]);
+    assert_success(&output);
+    server
+}
+
+fn dsh_patch(env: &TestEnv) -> String {
+    fs::read_to_string(env.dsh_patch_path()).expect("read cordis.patch.yml")
+}
+
+fn dsh_manifest(env: &TestEnv) -> String {
+    fs::read_to_string(dsh_manifest_path(env)).expect("read manifest")
+}
+
+fn assert_no_dsh_manifest_entry(env: &TestEnv) {
+    let manifest = dsh_manifest(env);
+    assert!(
+        !manifest.contains("harness = \"dsh\""),
+        "the manifest must not keep a dsh entry: {manifest}"
+    );
+}
+
+fn write_user_content(env: &TestEnv) {
+    let patch = dsh_patch(env);
+    fs::write(
+        env.dsh_patch_path(),
+        patch
+            .replacen(
+                "- id: llm-pi-ai\n",
+                "# user comment\n- id: mine\n  config:\n    custom: true\n- id: llm-pi-ai\n",
+                1,
+            )
+            .replacen(
+                "    model: deepseek/deepseek-v4.1-flash\n",
+                "    model: deepseek/deepseek-v4.1-flash\n# middle comment\n",
+                1,
+            ),
+    )
+    .expect("write user content");
+}
+
+fn snapshot(paths: &[PathBuf]) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+    paths
+        .iter()
+        .map(|path| (path.clone(), fs::read(path).ok()))
+        .collect()
+}
+
+fn assert_unchanged(before: &[(PathBuf, Option<Vec<u8>>)]) {
+    for (path, contents) in before {
+        assert_eq!(
+            fs::read(path).ok(),
+            *contents,
+            "{} must stay byte-for-byte identical",
+            path.display()
+        );
+    }
+}
+
+fn dsh_home_fixture(env: &TestEnv) -> Vec<PathBuf> {
+    let home = &env.dsh_home;
+    let mut paths = Vec::new();
+    for (name, contents) in [
+        ("sessions/agent.log", "session history\n"),
+        ("storages/blob.bin", "\x00\x01"),
+        ("logs/startup-1.log", "dsh secrets stay here\n"),
+        ("attachments/a.png", "png"),
+        (".credentials.yaml", "refs:\n  TOKENCAMP_API_KEY: ref-1\n"),
+        (".env", "DEEPSEEK_API_KEY=sk-other\n"),
+        (".anonymous-user-id", "id-1\n"),
+        ("profiles/other/settings.yaml", "mine: true\n"),
+        ("profiles/node_modules/pkg/index.js", "js"),
+    ] {
+        let path = home.join(name);
+        fs::create_dir_all(path.parent().expect("parent")).expect("create parent");
+        fs::write(&path, contents).expect("write dsh home fixture");
+        paths.push(path);
+    }
+    paths
+}
+
+#[test]
+fn uninstall_strips_only_the_dsh_entries_and_keeps_the_harness_profile_intact() {
+    let env = TestEnv::new();
+    configure_dsh(&env);
+    write_user_content(&env);
+
+    let generated = [
+        env.dsh_profile_dir().join("package.json"),
+        env.dsh_profile_dir().join("cordis.yml"),
+        env.dsh_profile_dir().join("pnpm-workspace.yaml"),
+    ];
+    let home_files = dsh_home_fixture(&env);
+    let mut frozen = snapshot(&generated);
+    frozen.extend(snapshot(&home_files));
+    let patch_before = dsh_patch(&env);
+    let backups_before = backup_files(&env);
+
+    let output = run(&env, &["uninstall", "--harness", "dsh", "--yes"]);
+    assert_success(&output);
+
+    // The managed entries are gone; every user byte survives in place.
+    let expected = "# user comment\n- id: mine\n  config:\n    custom: true\n# middle comment\n";
+    assert_eq!(dsh_patch(&env), expected);
+
+    // The manifest entry is removed; a pre-rewrite backup is kept.
+    assert_no_dsh_manifest_entry(&env);
+    let new_backups: Vec<_> = backup_files(&env)
+        .into_iter()
+        .filter(|path| !backups_before.contains(path))
+        .collect();
+    assert_eq!(
+        new_backups.len(),
+        1,
+        "one pre-rewrite backup: {new_backups:?}"
+    );
+    assert_eq!(
+        fs::read(&new_backups[0]).expect("read backup"),
+        patch_before.as_bytes(),
+        "the backup holds the pre-uninstall bytes"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&new_backups[0])
+            .expect("backup metadata")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600, "the backup is private");
+    }
+
+    // The patch file itself, the generated files and all of $DSH_HOME's root
+    // content stay byte-for-byte identical.
+    assert!(env.dsh_patch_path().exists(), "the patch file is kept");
+    assert_unchanged(&frozen);
+
+    let text = stdout(&output);
+    assert!(
+        text.contains(&format!(
+            "Sessions: {} (kept)",
+            env.dsh_home.join("sessions").display()
+        )),
+        "sessions hint: {text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "Harness profile: {} (kept; re-run with --force to delete it)",
+            env.dsh_profile_dir().display()
+        )),
+        "profile hint: {text}"
+    );
+    assert!(text.contains("tcamp logout --all"));
+    assert!(text.contains("rm \"$(command -v tcamp)\""));
+}
+
+#[test]
+fn uninstalling_an_adopted_dsh_profile_also_strips_only_the_entries() {
+    let env = TestEnv::new();
+    // The user content exists before tcamp ever touches the profile; adopt
+    // merges the managed entries around it.
+    env.create_web_profile();
+    let user_patch = concat!(
+        "# user comment\n",
+        "- id: mine\n  config:\n    custom: true\n",
+    );
+    fs::write(env.dsh_patch_path(), user_patch).expect("write user patch");
+    adopt_dsh(&env);
+
+    let manifest = dsh_manifest(&env);
+    assert!(manifest.contains("adopted = true"), "adopted: {manifest}");
+
+    let output = run(&env, &["uninstall", "--harness", "dsh", "--yes"]);
+    assert_success(&output);
+
+    // Adopted profiles are not exempt: only the entries go, the user patch
+    // bytes survive in place, the file itself stays.
+    assert_eq!(dsh_patch(&env), user_patch);
+    assert_no_dsh_manifest_entry(&env);
+    assert!(env.dsh_patch_path().exists());
+}
+
+#[test]
+fn uninstall_keeps_drifted_dsh_entries_with_a_warning_until_force() {
+    let env = TestEnv::new();
+    configure_dsh(&env);
+    let drifted = dsh_patch(&env).replacen(
+        "    model: deepseek/deepseek-v4.1-flash\n",
+        "    model: zhipu/glm-5.3\n",
+        1,
+    );
+    fs::write(env.dsh_patch_path(), &drifted).expect("drift the default model");
+
+    let output = run(&env, &["uninstall", "--harness", "dsh", "--yes"]);
+    assert_success(&output);
+    assert!(
+        stderr(&output).contains("config_drift"),
+        "stderr: {}",
+        stderr(&output)
+    );
+    assert_eq!(dsh_patch(&env), drifted, "drifted bytes are untouched");
+    assert!(
+        dsh_manifest(&env).contains("harness = \"dsh\""),
+        "the manifest entry stays until the entries can be removed safely"
+    );
+    let text = stdout(&output);
+    assert!(
+        text.contains(&format!("keep {}", env.dsh_patch_path().display())),
+        "plan keeps the drifted patch: {text}"
+    );
+
+    // --force goes through the directory deletion, taking the drifted
+    // entries with it.
+    let output = run(&env, &["uninstall", "--harness", "dsh", "--yes", "--force"]);
+    assert_success(&output);
+    assert!(
+        !env.dsh_profile_dir().exists(),
+        "force deletes the whole harness profile directory"
+    );
+    assert_no_dsh_manifest_entry(&env);
+}
+
+#[test]
+fn force_deletes_a_clean_dsh_profile_directory() {
+    let env = TestEnv::new();
+    let dsh = env.fake_dsh("0.2.2-rc.1");
+    env.fake_node("v24.9.0");
+    let server = model_server();
+    env.login(&server.url(""), KEY);
+    // Fresh machine: dsh generates the four files, tcamp adds the entries.
+    assert_success(&run(&env, &["dsh", "--no-launch", "--yes"]));
+    assert_eq!(dsh.invocations().len(), 1, "configure ran dsh once");
+
+    let sessions = env.dsh_home.join("sessions");
+    fs::create_dir_all(&sessions).expect("create sessions");
+    fs::write(sessions.join("agent.log"), "history\n").expect("write session");
+
+    let output = run(&env, &["uninstall", "--harness", "dsh", "--yes", "--force"]);
+    assert_success(&output);
+
+    assert!(
+        !env.dsh_profile_dir().exists(),
+        "the harness profile directory is gone"
+    );
+    assert!(
+        env.dsh_home.join("profiles").is_dir(),
+        "the profiles root stays"
+    );
+    assert!(sessions.join("agent.log").exists(), "sessions stay");
+    assert_no_dsh_manifest_entry(&env);
+    assert_eq!(
+        dsh.invocations().len(),
+        1,
+        "uninstall must never run dsh again"
+    );
+
+    let text = stdout(&output);
+    assert!(
+        text.contains(&format!("Sessions: {} (kept)", sessions.display())),
+        "sessions hint: {text}"
+    );
+    assert!(
+        !text.contains("re-run with --force to delete it"),
+        "no kept hint after --force: {text}"
+    );
+}
+
+#[test]
+fn force_deletes_the_profile_even_when_the_patch_was_deleted_first() {
+    let env = TestEnv::new();
+    configure_dsh(&env);
+    fs::remove_file(env.dsh_patch_path()).expect("delete the patch");
+
+    let output = run(&env, &["uninstall", "--harness", "dsh", "--yes", "--force"]);
+    assert_success(&output);
+    assert!(
+        !env.dsh_profile_dir().exists(),
+        "the directory holds only generated files, so --force deletes it whole"
+    );
+    assert_no_dsh_manifest_entry(&env);
+}
+
+#[test]
+fn force_refuses_to_delete_a_dsh_profile_with_foreign_files() {
+    let env = TestEnv::new();
+    configure_dsh(&env);
+    let profile = env.dsh_profile_dir();
+    fs::write(profile.join("notes.md"), "mine\n").expect("write user file");
+    fs::create_dir_all(profile.join("node_modules/lib")).expect("create node_modules");
+    fs::write(profile.join("node_modules/lib/index.js"), "js").expect("write module");
+    fs::write(profile.join("pnpm-lock.yaml"), "lockfileVersion: 9\n").expect("write lockfile");
+
+    let patch_before = dsh_patch(&env);
+    let manifest_before = dsh_manifest(&env);
+
+    for args in [
+        vec!["uninstall", "--harness", "dsh", "--force", "--yes"],
+        vec!["uninstall", "--harness", "dsh", "--force", "--dry-run"],
+    ] {
+        let output = run(&env, &args);
+        assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
+        let message = if args.contains(&"--json") {
+            stdout(&output)
+        } else {
+            stderr(&output)
+        };
+        assert!(
+            message.contains("contains files tcamp did not generate:"),
+            "refusal message: {message}"
+        );
+        for name in ["notes.md", "node_modules", "pnpm-lock.yaml"] {
+            assert!(message.contains(name), "{name} must be listed: {message}");
+        }
+        assert!(
+            message.contains("re-run without --force to remove only the tokencamp entries"),
+            "hint: {message}"
+        );
+    }
+
+    // Not even the entries were removed, and no backup was taken.
+    assert_eq!(dsh_patch(&env), patch_before);
+    assert_eq!(dsh_manifest(&env), manifest_before);
+    assert_eq!(
+        backup_files(&env).len(),
+        1,
+        "only the adopt backup exists; the refusal backs up nothing"
+    );
+    assert!(profile.join("notes.md").exists(), "the profile is intact");
+
+    let output = run(
+        &env,
+        &["uninstall", "--harness", "dsh", "--force", "--json"],
+    );
+    assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
+    let value = json(&output);
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["error"]["code"], "config_conflict");
+    assert!(value["error"]["hint"].as_str().unwrap().contains("--force"));
+}
+
+#[test]
+fn force_refuses_a_drifted_profile_with_foreign_files_without_touching_anything() {
+    let env = TestEnv::new();
+    configure_dsh(&env);
+    let drifted = dsh_patch(&env).replacen(
+        "    model: deepseek/deepseek-v4.1-flash\n",
+        "    model: zhipu/glm-5.3\n",
+        1,
+    );
+    fs::write(env.dsh_patch_path(), &drifted).expect("drift the default model");
+    fs::write(env.dsh_profile_dir().join("notes.md"), "mine\n").expect("write user file");
+
+    let output = run(&env, &["uninstall", "--harness", "dsh", "--yes", "--force"]);
+    assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
+    assert!(
+        stderr(&output).contains("contains files tcamp did not generate"),
+        "the refusal wins over the drift: {}",
+        stderr(&output)
+    );
+    assert_eq!(
+        dsh_patch(&env),
+        drifted,
+        "the known dead corner: the user must fix the patch by hand"
+    );
+    assert!(
+        dsh_manifest(&env).contains("harness = \"dsh\""),
+        "the manifest entry stays"
+    );
+}
+
+#[test]
+fn uninstall_dry_run_lists_the_dsh_plan_and_writes_nothing() {
+    let env = TestEnv::new();
+    let dsh = env.fake_dsh("0.2.2-rc.1");
+    env.fake_node("v24.9.0");
+    let server = model_server();
+    env.login(&server.url(""), KEY);
+    assert_success(&run(&env, &["dsh", "--no-launch", "--yes"]));
+    write_user_content(&env);
+
+    let patch_before = dsh_patch(&env);
+    let manifest_before = fs::read(dsh_manifest_path(&env)).expect("read manifest");
+    let backups_before = backup_files(&env);
+
+    let output = run(&env, &["uninstall", "--harness", "dsh", "--dry-run"]);
+    assert_success(&output);
+    let text = stdout(&output);
+    assert!(text.contains("Uninstall plan:"), "plan: {text}");
+    assert!(
+        text.contains(&format!(
+            "remove the tokencamp entries from {}",
+            env.dsh_patch_path().display()
+        )),
+        "plan: {text}"
+    );
+    assert!(stderr(&output).contains("no files written"));
+
+    assert_eq!(dsh_patch(&env), patch_before);
+    assert_eq!(fs::read(dsh_manifest_path(&env)).unwrap(), manifest_before);
+    assert_eq!(backup_files(&env), backups_before, "no backup in dry-run");
+    assert_eq!(
+        dsh.invocations().len(),
+        1,
+        "dry-run must not spawn any subprocess"
+    );
+
+    // The --force plan shows the whole-directory delete as its target entry.
+    let output = run(
+        &env,
+        &["uninstall", "--harness", "dsh", "--dry-run", "--force"],
+    );
+    assert_success(&output);
+    let text = stdout(&output);
+    assert!(
+        text.contains(&format!("delete {}", env.dsh_profile_dir().display())),
+        "plan: {text}"
+    );
+    assert!(env.dsh_patch_path().exists(), "dry-run deletes nothing");
+    assert_eq!(dsh_patch(&env), patch_before);
+
+    let output = run(
+        &env,
+        &[
+            "uninstall",
+            "--harness",
+            "dsh",
+            "--dry-run",
+            "--force",
+            "--json",
+        ],
+    );
+    assert_success(&output);
+    let value = json(&output);
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["dry_run"], true);
+    assert_eq!(value["harnesses"]["dsh"]["targets"][0]["action"], "delete");
+    assert_eq!(
+        value["harnesses"]["dsh"]["targets"][0]["path"],
+        env.dsh_profile_dir().display().to_string()
+    );
+    assert!(env.dsh_profile_dir().exists(), "dry-run deletes nothing");
+}
+
+#[test]
+fn uninstall_reports_dsh_in_the_json_shape() {
+    let env = TestEnv::new();
+    configure_dsh(&env);
+    write_user_content(&env);
+
+    let patch_before = dsh_patch(&env);
+    let output = run(&env, &["uninstall", "--harness", "dsh", "--json", "--yes"]);
+    assert_success(&output);
+    assert!(output.stderr.is_empty(), "stderr: {}", stderr(&output));
+    let value = json(&output);
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["dry_run"], false);
+    assert_eq!(value["harnesses"]["dsh"]["targets"][0]["action"], "remove");
+    assert_eq!(
+        value["harnesses"]["dsh"]["targets"][0]["detail"],
+        "the tokencamp entries"
+    );
+    assert_eq!(
+        value["harnesses"]["dsh"]["targets"][0]["path"],
+        env.dsh_patch_path().display().to_string()
+    );
+    assert_eq!(value["credentials"]["retained"], true);
+    assert_eq!(value["credentials"]["command"], "tcamp logout --all");
+    assert_eq!(value["binary"]["removed"], false);
+    assert_eq!(value["binary"]["command"], "rm \"$(command -v tcamp)\"");
+    assert!(value["warnings"].is_array());
+    let backups = value["backups"].as_array().expect("backups array");
+    assert_eq!(backups.len(), 2, "adopt backup + uninstall backup");
+    assert!(!stdout(&output).contains(KEY));
+
+    // The applied rewrite matches the plain run.
+    let expected = "# user comment\n- id: mine\n  config:\n    custom: true\n# middle comment\n";
+    assert_eq!(dsh_patch(&env), expected);
+    assert!(patch_before.contains("- id: llm-pi-ai"));
+}
+
+#[test]
+fn uninstall_output_never_leaks_a_literal_api_key() {
+    let env = TestEnv::new();
+    configure_dsh(&env);
+    // A hand-written literal apiKey inside the owned entry is drift; a user
+    // entry carries its own key. Neither may ever reach the plan, the
+    // warnings, or the JSON error.
+    let patch = dsh_patch(&env);
+    let poisoned = patch
+        .replacen(
+            "        apiKeyEnv: TOKENCAMP_API_KEY\n",
+            "        apiKeyEnv: TOKENCAMP_API_KEY\n        apiKey: sk-handwrote0123456789\n",
+            1,
+        )
+        .replacen(
+            "- id: agent-default-model\n",
+            "- id: mine\n  config:\n    apiKey: sk-usertoken987654321\n- id: agent-default-model\n",
+            1,
+        );
+    fs::write(env.dsh_patch_path(), &poisoned).expect("write keys");
+    fs::write(env.dsh_profile_dir().join("notes.md"), "mine\n").expect("write foreign file");
+
+    for args in [
+        vec!["uninstall", "--harness", "dsh", "--dry-run"],
+        vec!["uninstall", "--harness", "dsh", "--yes"],
+        vec!["uninstall", "--harness", "dsh", "--yes", "--force"],
+        vec!["uninstall", "--harness", "dsh", "--force", "--json"],
+        vec![
+            "uninstall",
+            "--harness",
+            "dsh",
+            "--force",
+            "--dry-run",
+            "--json",
+        ],
+    ] {
+        let output = run(&env, &args);
+        let text = format!("{}{}", stdout(&output), stderr(&output));
+        assert!(
+            !text.contains("sk-handwrote0123456789"),
+            "the owned literal key leaked: {text}"
+        );
+        assert!(
+            !text.contains("sk-usertoken987654321"),
+            "the user entry key leaked: {text}"
+        );
+        assert!(!text.contains("sk-…"), "no masked key echo either: {text}");
+    }
+    assert_eq!(dsh_patch(&env), poisoned, "nothing modified the patch");
+}
+
+#[test]
+fn bare_uninstall_covers_dsh_and_has_no_target_when_unconfigured() {
+    let env = TestEnv::new();
+    // No DSH_HOME content at all.
+    let output = run(&env, &["uninstall", "--json", "--yes"]);
+    assert_success(&output);
+    let value = json(&output);
+    assert_eq!(value["ok"], true);
+    assert_eq!(
+        value["harnesses"]["dsh"]["targets"],
+        serde_json::json!([]),
+        "an unconfigured dsh has no target"
+    );
+    assert!(!env.dsh_patch_path().exists());
+}
+
+#[test]
+fn uninstall_without_yes_on_a_non_tty_conflicts_for_dsh() {
+    let env = TestEnv::new();
+    configure_dsh(&env);
+    let patch_before = dsh_patch(&env);
+
+    let output = run(&env, &["uninstall", "--harness", "dsh"]);
+    assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
+    assert!(
+        stderr(&output).contains("--yes"),
+        "stderr: {}",
+        stderr(&output)
+    );
+    assert!(
+        stdout(&output).contains("Uninstall plan:"),
+        "the plan is printed first"
+    );
+    assert_eq!(dsh_patch(&env), patch_before);
+
+    let output = run(&env, &["uninstall", "--harness", "dsh", "--json"]);
+    assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
+    assert!(output.stderr.is_empty());
+    assert_eq!(stdout(&output).lines().count(), 1);
+    let value = json(&output);
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["error"]["code"], "config_conflict");
+    assert!(value["error"]["hint"].as_str().unwrap().contains("--yes"));
+    assert_eq!(dsh_patch(&env), patch_before);
+}
+
+#[test]
+fn uninstall_without_a_manifest_keeps_the_dsh_patch_until_forced() {
+    let env = TestEnv::new();
+    configure_dsh(&env);
+    fs::remove_file(dsh_manifest_path(&env)).expect("delete manifest");
+    let patch_before = dsh_patch(&env);
+
+    let output = run(&env, &["uninstall", "--harness", "dsh", "--yes"]);
+    assert_success(&output);
+    assert!(
+        stderr(&output).contains("config_conflict"),
+        "unmanaged entries are kept with a conflict warning: {}",
+        stderr(&output)
+    );
+    assert_eq!(dsh_patch(&env), patch_before);
+
+    // --force is the escape hatch: the directory contains only generated
+    // files, so it is deleted whole.
+    let output = run(&env, &["uninstall", "--harness", "dsh", "--yes", "--force"]);
+    assert_success(&output);
+    assert!(!env.dsh_profile_dir().exists());
+}
