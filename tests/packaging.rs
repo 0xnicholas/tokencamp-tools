@@ -410,6 +410,7 @@ fn release_gate_script_encodes_the_contract_limits() {
         "wc -c",
         "binary size",
         "archive size",
+        "DSH_HOME",
     ] {
         assert!(
             script.contains(expected),

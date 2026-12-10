@@ -86,10 +86,11 @@ env.update(
         "CLAUDE_CONFIG_DIR": os.path.join(root, "claude"),
         "PI_CODING_AGENT_DIR": os.path.join(root, "pi"),
         "KIMI_CODE_HOME": os.path.join(root, "kimi"),
+        "DSH_HOME": os.path.join(root, "dsh"),
         "PATH": bin_dir,
     }
 )
-for name in ("home", "config", "state", "claude", "pi", "kimi"):
+for name in ("home", "config", "state", "claude", "pi", "kimi", "dsh"):
     os.makedirs(os.path.join(root, name), exist_ok=True)
 for name in ("TOKENCAMP_API_KEY", "TOKENCAMP_BASE_URL", "TOKENCAMP_MODEL"):
     env.pop(name, None)

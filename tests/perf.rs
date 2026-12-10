@@ -198,6 +198,7 @@ fn release_workflow_enforces_latency_and_size_gates() {
         "--help",
         "status",
         "doctor",
+        "DSH_HOME",
     ] {
         assert!(
             script.contains(needle),
