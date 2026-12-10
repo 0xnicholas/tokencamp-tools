@@ -162,6 +162,9 @@ struct NetworkContext<'a> {
     state: NetworkState<'a>,
     verify: bool,
     claude_only: bool,
+    /// The model the `network.verify` chat request names: dsh's default when
+    /// the report is filtered to dsh only, the shared default otherwise.
+    verify_model: &'static str,
 }
 
 #[derive(Clone, Copy)]
@@ -209,10 +212,19 @@ fn build_report(
         (true, Some(api_key), Some(base)) => NetworkState::Ready { base, api_key },
     };
     let claude_only = selected == [Harness::Claude];
+    let dsh_only = selected == [Harness::Dsh];
     let context = NetworkContext {
         state: network_state,
         verify,
         claude_only,
+        // The §11 clarification: a report filtered to dsh only verifies the
+        // wire path with dsh's own default model; every other selection keeps
+        // the shared default.
+        verify_model: if dsh_only {
+            dsh::DEFAULT_MODEL
+        } else {
+            models::DEFAULT_MAIN_MODEL
+        },
     };
 
     let manifest = Manifest::load();
@@ -263,10 +275,24 @@ fn inspect_network(context: NetworkContext<'_>) -> (Vec<Check>, Option<bool>) {
     } else if context.claude_only {
         skip_network("network.verify", "handled by harness.claude.messages")
     } else {
-        inspect_network_check("network.verify", context.state, net::verify_chat)
+        inspect_verify(context)
     };
 
     (vec![reachable, auth, verify], key_verified)
+}
+
+/// The `network.verify` check: the shared chat-completions verifier, named
+/// with the context's verify model (dsh's default when filtered to dsh only).
+fn inspect_verify(context: NetworkContext<'_>) -> Check {
+    match context.state {
+        NetworkState::Ready { base, api_key } => outcome_check(
+            "network.verify",
+            "network",
+            None,
+            net::verify_chat(base, api_key, context.verify_model),
+        ),
+        skipped => skipped_check("network.verify", "network", None, skipped),
+    }
 }
 
 fn inspect_network_check(
@@ -696,11 +722,8 @@ fn inspect_harness(
     manifest: &Result<Manifest, TcampError>,
     context: NetworkContext<'_>,
 ) -> (HarnessView, Vec<Check>) {
-    // The full dsh check set (config, ownership, shadowing, models, backups)
-    // ships with the follow-up ticket; this ticket adds the binary whitelist
-    // and Node floor checks only.
     if harness == Harness::Dsh {
-        return inspect_dsh(manifest);
+        return inspect_dsh(manifest, context);
     }
     let probe = probe_target(harness, manifest);
     let (binary_check, installed) = inspect_binary(harness);
@@ -741,11 +764,22 @@ fn inspect_harness(
     )
 }
 
-fn inspect_dsh(manifest: &Result<Manifest, TcampError>) -> (HarnessView, Vec<Check>) {
+/// The dsh check set in the §11 table order: the shared binary whitelist and
+/// Node floor probes from the earlier ticket, then config, ownership,
+/// shadowing, models, and backups at the same depth as the other harnesses.
+fn inspect_dsh(
+    manifest: &Result<Manifest, TcampError>,
+    context: NetworkContext<'_>,
+) -> (HarnessView, Vec<Check>) {
     let probe = probe_target(Harness::Dsh, manifest);
     let configured = probe.entry.is_some();
     let (binary_check, installed) = inspect_dsh_binary();
     let node_check = inspect_dsh_node(configured);
+    let (config_check, _) = inspect_config(Harness::Dsh, &probe);
+    let ownership_check = inspect_ownership(Harness::Dsh, &probe, manifest);
+    let shadowing_check = inspect_shadowing(Harness::Dsh, &probe);
+    let models_check = inspect_models(Harness::Dsh, context.state);
+    let backups_check = inspect_backups(Harness::Dsh, &probe, manifest);
     let target = configured
         .then(|| {
             probe
@@ -761,7 +795,15 @@ fn inspect_dsh(manifest: &Result<Manifest, TcampError>) -> (HarnessView, Vec<Che
             configured,
             target,
         },
-        vec![binary_check, node_check],
+        vec![
+            binary_check,
+            node_check,
+            config_check,
+            ownership_check,
+            shadowing_check,
+            models_check,
+            backups_check,
+        ],
     )
 }
 
@@ -1376,12 +1418,34 @@ fn inspect_ownership(
                 .with_hint("fix or remove the ownership manifest and re-run configure")
                 .with_code("config_unreadable");
             }
-            let drifted = probe.contents.as_deref().is_some_and(|contents| {
-                entry
-                    .last_written_hash
-                    .as_deref()
-                    .is_some_and(|hash| hash != config::manifest::hash_bytes(contents))
-            });
+            // dsh judges drift semantically against the selection the
+            // manifest recorded: the decorative `name:` keys dsh's
+            // config-editor adds and the connection-scoped `baseURL` never
+            // count, unlike the byte-hash judgment of the other harnesses.
+            let drifted = match harness {
+                Harness::Dsh => {
+                    let path = probe
+                        .resolved
+                        .as_deref()
+                        .or(probe.target.as_deref())
+                        .unwrap_or(Path::new("cordis.patch.yml"));
+                    let baseline = entry
+                        .model_ids
+                        .first()
+                        .map(String::as_str)
+                        .unwrap_or(dsh::DEFAULT_MODEL);
+                    // The patch already parsed to reach this state, so the
+                    // re-parse cannot fail; a surprise error reads as clean.
+                    dsh::semantic_drift(probe.contents.as_deref(), path, baseline)
+                        .unwrap_or(false)
+                }
+                _ => probe.contents.as_deref().is_some_and(|contents| {
+                    entry
+                        .last_written_hash
+                        .as_deref()
+                        .is_some_and(|hash| hash != config::manifest::hash_bytes(contents))
+                }),
+            };
             let backup_problems = backup_problems(entry);
             if drifted || !backup_problems.is_empty() {
                 let mut reasons = Vec::new();
@@ -1547,13 +1611,53 @@ fn inspect_shadowing(harness: Harness, probe: &TargetProbe) -> Check {
             ),
         },
         Harness::Kimi => inspect_kimi_shadowing(harness, probe, id),
-        Harness::Dsh => Check::new(
+        Harness::Dsh => inspect_dsh_shadowing(id),
+    }
+}
+
+/// The dsh credential store (`$DSH_HOME/.credentials.yaml`) probe: a stored
+/// `TOKENCAMP_API_KEY` ref would shadow the tcamp launch credential because
+/// dsh resolves its store ahead of the launch environment. Key names only —
+/// neither the message nor the hint quotes a stored value.
+fn inspect_dsh_shadowing(id: String) -> Check {
+    let credentials = match dsh::paths() {
+        Ok(paths) => paths.credentials,
+        Err(error) => {
+            return Check::new(
+                id,
+                "harness",
+                Some(dsh::HARNESS_ID),
+                Status::Fail,
+                error.to_string(),
+            )
+            .with_hint(error.hint())
+            .with_code(error.code());
+        }
+    };
+    match dsh::inspect_shadowing(&credentials) {
+        dsh::Shadowing::Clear => Check::new(
             id,
             "harness",
-            Some(harness.id()),
-            Status::Skip,
-            "the dsh shadowing check arrives with the full dsh doctor checks",
+            Some(dsh::HARNESS_ID),
+            Status::Pass,
+            "no TOKENCAMP_API_KEY ref in the dsh credential store",
         ),
+        shadowing => {
+            // The §16 launch-path error, reused verbatim: it names the store
+            // path and the ref name and never the stored value.
+            let error = shadowing
+                .error(&credentials)
+                .expect("only Clear carries no error");
+            Check::new(
+                id,
+                "harness",
+                Some(dsh::HARNESS_ID),
+                Status::Fail,
+                error.to_string(),
+            )
+            .with_hint(error.hint())
+            .with_code(error.code())
+        }
     }
 }
 

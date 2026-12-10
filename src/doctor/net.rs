@@ -144,12 +144,17 @@ pub(super) fn auth(base: &BaseUrl, api_key: &str) -> Outcome {
     }
 }
 
-pub(super) fn verify_chat(base: &BaseUrl, api_key: &str) -> Outcome {
-    send_verification(base, api_key, VerificationRequest::Chat)
+pub(super) fn verify_chat(base: &BaseUrl, api_key: &str, model: &str) -> Outcome {
+    send_verification(base, api_key, VerificationRequest::Chat, model)
 }
 
 pub(super) fn verify_messages(base: &BaseUrl, api_key: &str) -> Outcome {
-    send_verification(base, api_key, VerificationRequest::Messages)
+    send_verification(
+        base,
+        api_key,
+        VerificationRequest::Messages,
+        models::DEFAULT_MAIN_MODEL,
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -171,14 +176,19 @@ impl VerificationRequest {
     }
 }
 
-fn send_verification(base: &BaseUrl, api_key: &str, request: VerificationRequest) -> Outcome {
+fn send_verification(
+    base: &BaseUrl,
+    api_key: &str,
+    request: VerificationRequest,
+    model: &str,
+) -> Outcome {
     let client = match crate::http::blocking_client(VERIFY_TIMEOUT) {
         Ok(client) => client,
         Err(message) => return client_failure(message),
     };
     let url = base.join(request.path());
     let body = json!({
-        "model": models::DEFAULT_MAIN_MODEL,
+        "model": model,
         "max_tokens": 1,
         "messages": [{"role": "user", "content": "ping"}],
         "stream": false,

@@ -1715,11 +1715,13 @@ fn status_reports_the_stability_column_and_the_experimental_flag() {
 #[test]
 fn doctor_accepts_dsh_and_applies_the_whitelist_and_node_checks() {
     let env = TestEnv::new();
-    env.create_web_profile();
     let server = model_server();
     env.login(&server.url(""), KEY);
 
-    // Not installed: the binary check warns.
+    // Not installed: the binary check warns. Without a harness profile the
+    // rest of the dsh check set stays out of the way; this test pins the
+    // binary and Node probes (the template-profile ownership conflict is
+    // the doctor-depth ticket's).
     let output = run(&env, &["doctor", "--harness", "dsh"]);
     assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
     let text = stdout(&output);
@@ -1740,6 +1742,7 @@ fn doctor_accepts_dsh_and_applies_the_whitelist_and_node_checks() {
     // Outside the whitelist: the binary check warns.
     env.fake_dsh("0.2.2-rc.5");
     let output = run(&env, &["doctor", "--harness", "dsh"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
     let text = stdout(&output);
     assert!(text.contains("warn  binary"), "board: {text}");
     assert!(
@@ -1749,6 +1752,7 @@ fn doctor_accepts_dsh_and_applies_the_whitelist_and_node_checks() {
 
     // Configured dsh turns a low Node floor into a failure.
     env.fake_dsh("0.2.2-rc.1");
+    env.create_web_profile();
     let output = adopt(&env, &[]);
     assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
     env.fake_node("v22.21.1");

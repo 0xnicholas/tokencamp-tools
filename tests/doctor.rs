@@ -421,7 +421,9 @@ fn configured_harnesses_pass_config_and_ownership_checks() {
     let text = stdout(&output);
     assert_eq!(text.matches("pass  config").count(), 3, "board: {text}");
     assert_eq!(text.matches("pass  ownership").count(), 3, "board: {text}");
-    assert_eq!(text.matches("skip  backups").count(), 3, "board: {text}");
+    // claude, pi, kimi, and the unconfigured dsh (whose manifest has no
+    // record, so its backups check skips too).
+    assert_eq!(text.matches("skip  backups").count(), 4, "board: {text}");
     assert!(text.contains("warn  messages"), "board: {text}");
 }
 
@@ -560,7 +562,8 @@ fn an_unsupported_manifest_version_fails_ownership_without_being_overwritten() {
 
     assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
     let text = stdout(&output);
-    assert_eq!(text.matches("fail  ownership").count(), 3, "board: {text}");
+    // claude, pi, kimi, and the dsh ownership check share the manifest.
+    assert_eq!(text.matches("fail  ownership").count(), 4, "board: {text}");
     assert_eq!(
         fs::read_to_string(&manifest).expect("read manifest"),
         "version = 2\n",
