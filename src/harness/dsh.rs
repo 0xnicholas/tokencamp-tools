@@ -327,6 +327,134 @@ pub fn version_warning(binary: &Path) -> Option<Warning> {
     }
 }
 
+/// The outcome of reading the dsh credential store
+/// (`$DSH_HOME/.credentials.yaml`) for a ref that would shadow the tcamp
+/// launch credential. dsh resolves this store ahead of the launch
+/// environment, so a stored `TOKENCAMP_API_KEY` ref silently overrides the
+/// key tcamp injects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Shadowing {
+    /// The store is absent or carries no shadowing ref.
+    Clear,
+    /// The store defines a `TOKENCAMP_API_KEY` ref — a key of the `refs:`
+    /// mapping or a top-level key of the old flat layout. Only key names are
+    /// read, compared exactly against `apiKeyEnv`; values are never used.
+    Conflict,
+    /// The store exists but tcamp cannot rule out a shadowing ref: the file
+    /// is unreadable, not valid YAML, or not the expected mapping shape. The
+    /// detail never quotes file contents.
+    Unreadable(String),
+}
+
+impl Shadowing {
+    /// The launch-path error per the §16 message table; `None` when nothing
+    /// shadows and `--force` is accepted by the caller but never bypasses
+    /// this error.
+    pub fn error(&self, credentials: &Path) -> Option<TcampError> {
+        match self {
+            Self::Clear => None,
+            Self::Conflict => Some(TcampError::config_conflict(
+                format!(
+                    "the dsh credential store {} defines {API_KEY_ENV}, which would shadow the tcamp launch credential",
+                    credentials.display()
+                ),
+                "remove the stored ref from the dsh credential store, or launch dsh directly; --force does not bypass shadowing",
+            )),
+            Self::Unreadable(detail) => Some(TcampError::config_unreadable(
+                format!(
+                    "cannot read the dsh credential store {}: {detail}",
+                    credentials.display()
+                ),
+                "fix the file (chmod 600, valid YAML) or remove it, then re-run",
+            )),
+        }
+    }
+
+    /// The `--no-launch` / `--dry-run` warning; `None` when nothing shadows.
+    pub fn warning(&self, credentials: &Path) -> Option<Warning> {
+        match self {
+            Self::Clear => None,
+            Self::Conflict => Some(Warning::new(
+                "shadowing_conflict",
+                format!(
+                    "the dsh credential store {} defines {API_KEY_ENV}, which would shadow a tcamp launch credential; the configuration was written anyway",
+                    credentials.display()
+                ),
+            )),
+            Self::Unreadable(detail) => Some(Warning::new(
+                "shadowing_unreadable",
+                format!(
+                    "cannot read the dsh credential store {}: {detail}",
+                    credentials.display()
+                ),
+            )),
+        }
+    }
+}
+
+/// Read the credential store's key names only. Values are never extracted
+/// into any message; a store tcamp cannot interpret as its expected mapping
+/// shape counts as unreadable rather than clear, so shadowing can never be
+/// silently ruled out.
+pub fn inspect_shadowing(credentials: &Path) -> Shadowing {
+    let contents = match fs::read(credentials) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Shadowing::Clear,
+        Err(error) => return Shadowing::Unreadable(error.to_string()),
+    };
+    let text = match std::str::from_utf8(&contents) {
+        Ok(text) => text,
+        Err(error) => {
+            return Shadowing::Unreadable(format!("the file is not valid UTF-8 ({error})"));
+        }
+    };
+    let documents = match YamlLoader::load_from_str(text) {
+        Ok(documents) => documents,
+        Err(error) => {
+            return Shadowing::Unreadable(format!("the file is not valid YAML ({error})"));
+        }
+    };
+    let Some(document) = documents.first() else {
+        // An empty (or blank) store carries no refs.
+        return Shadowing::Clear;
+    };
+    if documents.len() > 1 {
+        return Shadowing::Unreadable(format!(
+            "the file contains {} YAML documents",
+            documents.len()
+        ));
+    }
+    let Some(store) = document.as_hash() else {
+        if document == &Yaml::Null {
+            return Shadowing::Clear;
+        }
+        return Shadowing::Unreadable("the file is not a YAML mapping".to_string());
+    };
+
+    // Current layout: ref names live under `refs:`.
+    if let Some(refs) = store.get(&Yaml::String("refs".to_string())) {
+        let Some(refs) = refs.as_hash() else {
+            return Shadowing::Unreadable("the refs section is not a mapping".to_string());
+        };
+        if refs.keys().any(is_shadowing_ref) {
+            return Shadowing::Conflict;
+        }
+    }
+    // Old flat layout: every top-level key is a ref name. The structural
+    // keys (`version` / `records` / `refs`) can never spell the apiKeyEnv
+    // name, so the plain scan needs no exclusions.
+    if store.keys().any(is_shadowing_ref) {
+        return Shadowing::Conflict;
+    }
+    Shadowing::Clear
+}
+
+/// The exact `apiKeyEnv` name; tcamp invents no private ref name and never
+/// reads the value stored under it.
+fn is_shadowing_ref(key: &Yaml) -> bool {
+    key.as_str() == Some(API_KEY_ENV)
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Ownership {
     pub adopted: bool,
@@ -1309,6 +1437,116 @@ mod tests {
         let missing = "- id: llm-pi-ai\n  config:\n    providers:\n      tokencamp:\n        api: openai-completions\n";
         let parsed = load_patch(missing, path).expect("parses");
         assert!(layout_locates_entries(missing, &parsed));
+    }
+
+    // The credential-store shadowing probe reads key names only; the fixture
+    // stores a fake secret and the assertions pin that values stay unread.
+    const STORE_SECRET: &str = "sk-shadowed0123456789abcdef012345";
+
+    fn store_with(body: &str) -> (PathBuf, String) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "tcamp-dsh-store-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&path, body).expect("write credential store fixture");
+        (path, body.to_string())
+    }
+
+    fn cleanup(path: &Path) {
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn the_refs_map_and_the_flat_layout_are_both_detected() {
+        let refs = format!("version: 1\nrecords: []\nrefs:\n  TOKENCAMP_API_KEY: {STORE_SECRET}\n");
+        let (path, _) = store_with(&refs);
+        assert_eq!(inspect_shadowing(&path), Shadowing::Conflict);
+
+        let flat = format!("version: 1\nTOKENCAMP_API_KEY: {STORE_SECRET}\n");
+        let (path, _) = store_with(&flat);
+        assert_eq!(inspect_shadowing(&path), Shadowing::Conflict);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn stores_without_the_apikeyenv_ref_are_clear() {
+        let cases = [
+            // The structural keys are not ref names.
+            "version: 1\nrecords: []\nrefs:\n  OTHER_REF: x\n",
+            // A store without a refs section.
+            "version: 1\nrecords: []\n",
+            // Empty and comment-only files carry no refs.
+            "",
+            "# nothing here yet\n",
+            // dsh's built-in provider ref is not tcamp's concern.
+            "version: 1\nrecords: []\nrefs:\n  DEEPSEEK_API_KEY: sk-official\n",
+        ];
+        for body in cases {
+            let (path, _) = store_with(body);
+            assert_eq!(inspect_shadowing(&path), Shadowing::Clear, "body: {body}");
+            cleanup(&path);
+        }
+
+        // A missing store is not a shadowing source either.
+        assert_eq!(
+            inspect_shadowing(Path::new("/nonexistent/.credentials.yaml")),
+            Shadowing::Clear
+        );
+    }
+
+    #[test]
+    fn unreadable_and_unparsable_stores_report_a_detail_without_values() {
+        // Not valid UTF-8.
+        let path = std::env::temp_dir().join(format!("tcamp-dsh-store-{}-bin", std::process::id()));
+        std::fs::write(&path, b"\xff\xfe\x00bad").expect("write binary store");
+        let Shadowing::Unreadable(detail) = inspect_shadowing(&path) else {
+            panic!("binary bytes are unreadable");
+        };
+        assert!(!detail.contains(STORE_SECRET), "detail: {detail}");
+        cleanup(&path);
+
+        // Not a mapping (a list or a scalar top).
+        for body in ["- a\n- b\n", "just a scalar\n"] {
+            let (path, _) = store_with(body);
+            assert!(
+                matches!(inspect_shadowing(&path), Shadowing::Unreadable(_)),
+                "body: {body}"
+            );
+            cleanup(&path);
+        }
+
+        // Broken YAML.
+        let (path, _) = store_with("refs: [ TOKENCAMP_API_KEY\n");
+        assert!(matches!(inspect_shadowing(&path), Shadowing::Unreadable(_)));
+        cleanup(&path);
+
+        // A malformed refs section cannot rule out the ref either.
+        let (path, _) = store_with("version: 1\nrefs: 12\n");
+        assert!(matches!(inspect_shadowing(&path), Shadowing::Unreadable(_)));
+        cleanup(&path);
+
+        // Multiple documents are not a well-formed single store.
+        let (path, _) = store_with("version: 1\n---\nrefs:\n  TOKENCAMP_API_KEY: x\n");
+        assert!(matches!(inspect_shadowing(&path), Shadowing::Unreadable(_)));
+        cleanup(&path);
+    }
+
+    #[test]
+    fn only_the_exact_apikeyenv_ref_name_conflicts() {
+        let cases = [
+            "refs:\n  TOKENCAMP_API_KEYS: x\n",
+            "refs:\n  tokencamp_api_key: x\n",
+            "refs:\n  TOKENCAMP_API_KEY_EXTRA: x\n",
+            "TOKENCAMP_API_KEYS: x\n",
+        ];
+        for body in cases {
+            let (path, _) = store_with(body);
+            assert_eq!(inspect_shadowing(&path), Shadowing::Clear, "body: {body}");
+            cleanup(&path);
+        }
     }
 
     #[test]
