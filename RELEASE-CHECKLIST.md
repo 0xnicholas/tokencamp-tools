@@ -63,16 +63,15 @@ Recheck 2026-12-09: `TOKENCAMP_API_KEY` is absent and no credentials file
 exists; `api.tokencamp.com` is still unreachable from this machine (TCP 443
 connection timeout), and the tokencamp Base URL remains unprovisioned per
 the release manager's #46 confirmation. SMOKE-01/02 therefore remain
-`blocked`; the release manager's explicit acceptance of the two blocked rows
-per the issue #46 re-acceptance clause is pending for `v0.2.0` and is part of
-the sign-off below. COMPAT-02/03 were rerun on 2026-12-09 against the
-`v0.2.0` binary with synthetic keys in clean environments; no new row IDs
-were added.
+`blocked`; the release manager accepted the two blocked rows per the issue
+#46 re-acceptance clause as part of the sign-off below. COMPAT-02/03 were
+rerun on 2026-12-09 against the `v0.2.0` binary with synthetic keys in clean
+environments; no new row IDs were added.
 
 | ID | Date | OS/arch | Harness version | Key (masked) | Result | Request ID | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| SMOKE-01 | 2026-12-09 | macOS 13.7.8 x86_64 | Pi 1.8.0 on PATH | — (no real key; Base URL not provisioned) | blocked | — | Rechecked 2026-12-09: still `blocked`; release-manager acceptance pending (see the T2 matrix intro). Run in a clean HOME/XDG/PI_CODING_AGENT_DIR with Pi on PATH: `printf '%s' "$TOKENCAMP_API_KEY" \| tcamp login --key-stdin && tcamp pi --no-launch && tcamp pi -- -p 'Reply with exactly TCAMP_SMOKE_OK and nothing else.'` Expect exit 0, `TCAMP_SMOKE_OK` on stdout, no `error:` on stderr, and a single run under $0.01. |
-| SMOKE-02 | 2026-12-09 | macOS 13.7.8 x86_64 | Kimi 2.1.1 on PATH | — (no real key; Base URL not provisioned) | blocked | — | Rechecked 2026-12-09: still `blocked`; release-manager acceptance pending (see the T2 matrix intro). Run in a clean HOME/XDG/KIMI_CODE_HOME with Kimi on PATH: `printf '%s' "$TOKENCAMP_API_KEY" \| tcamp login --key-stdin && tcamp kimi --no-launch && tcamp kimi -- -p 'Reply with exactly TCAMP_SMOKE_OK and nothing else.'` Expect exit 0, `TCAMP_SMOKE_OK` on stdout, no `error:` on stderr, and a single run under $0.01. |
+| SMOKE-01 | 2026-12-09 | macOS 13.7.8 x86_64 | Pi 1.8.0 on PATH | — (no real key; Base URL not provisioned) | blocked | — | Rechecked 2026-12-09: still `blocked`; accepted as blocked by the release manager for `v0.2.0` per the issue #46 re-acceptance clause (see the sign-off below). Run in a clean HOME/XDG/PI_CODING_AGENT_DIR with Pi on PATH: `printf '%s' "$TOKENCAMP_API_KEY" \| tcamp login --key-stdin && tcamp pi --no-launch && tcamp pi -- -p 'Reply with exactly TCAMP_SMOKE_OK and nothing else.'` Expect exit 0, `TCAMP_SMOKE_OK` on stdout, no `error:` on stderr, and a single run under $0.01. |
+| SMOKE-02 | 2026-12-09 | macOS 13.7.8 x86_64 | Kimi 2.1.1 on PATH | — (no real key; Base URL not provisioned) | blocked | — | Rechecked 2026-12-09: still `blocked`; accepted as blocked by the release manager for `v0.2.0` per the issue #46 re-acceptance clause (see the sign-off below). Run in a clean HOME/XDG/KIMI_CODE_HOME with Kimi on PATH: `printf '%s' "$TOKENCAMP_API_KEY" \| tcamp login --key-stdin && tcamp kimi --no-launch && tcamp kimi -- -p 'Reply with exactly TCAMP_SMOKE_OK and nothing else.'` Expect exit 0, `TCAMP_SMOKE_OK` on stdout, no `error:` on stderr, and a single run under $0.01. |
 | SMOKE-03 | 2026-11-08 | — | Claude 2.1.316 installed for COMPAT-01 | — | deferred | — | Deferred by SPEC (carried unchanged): trigger is ops adding an anthropic deployment (`deepseek/deepseek-v4.1-flash` or `deepseek/deepseek-v4-pro`, base URL `https://api.deepseek.com/anthropic`); owner is the release manager/ops. When unblocked, run `tcamp claude --no-launch` then `tcamp claude -- -p 'Reply with exactly TCAMP_SMOKE_OK and nothing else.'`. |
 | COMPAT-01 | 2026-11-08 | macOS 13.7.8 x86_64 | Claude 2.1.304 (commit 17ab70404e5b), 2.1.316 (commit cd7ceb459c68) | `sk-...cdef` (synthetic) | pass | — | Carried from the v0.1.0 record below: real Claude Code binaries in clean temp HOME/XDG/`CLAUDE_CONFIG_DIR` with the overlay written and parsed, seeded settings unchanged, shadowing behavior confirmed, no live `/v1/messages` request. v0.2.0 does not touch the Claude adapter, and the suite asserts Claude's slots and written config contain no `v4.1-flash`. |
 | COMPAT-02 | 2026-12-09 | macOS 13.7.8 x86_64 | Pi 1.8.0 (floor 1.4.0) | `sk-...cdef` (synthetic) | pass | — | Real Pi 1.8.0 in a clean temp HOME/XDG/`PI_CODING_AGENT_DIR` with the `v0.2.0` binary. `tcamp pi --no-launch` wrote `models.json` and `settings.json` (the unreachable-API `model_check_failed` warning is the known non-blocking behavior); `pi --list-models --offline` listed all six tokencamp models including `deepseek/deepseek-v4.1-flash` (context 1.0M, max-out 32.8K, thinking: no, images: yes); with a pre-seeded JSONC file containing a `//` comment, a trailing comma, and an unknown provider, the existing entries stayed byte-identical and the tokencamp provider was appended in place; `tcamp pi -- --version` printed 1.8.0. No live request. |
@@ -86,19 +85,19 @@ were added.
 | DOC-06 | 2026-11-07 | macOS 13.7.8 x86_64 | n/a | n/a | pass | n/a | Carried; uninstall is docs-only and unchanged. |
 | DOC-07 | 2026-11-07 | macOS 13.7.8 x86_64 | n/a | n/a | pass | n/a | Carried; README EN/ZH keep the six aligned H2s and glossary/ban rules (`tests/docs.rs` green in the rerun). |
 
-### Outstanding before sign-off
+### Pre-sign-off checks
 
-- The release-prep branch (`release/v0.2.0`) must be merged into `main` with
-  green CI before tagging; the release workflow requires the tag to be an
-  ancestor of `origin/main`.
-- The tag-triggered release workflow must be green: the four target builds
-  and their `--version` checks, the full four-archive set with `.sha256`
-  files, `SHA256SUMS`, and `install.sh`, the size/latency gates, and the
-  publish job (release notes extracted from `## [0.2.0]`). A workflow
-  failure blocks publication.
+- `release/v0.2.0` merged into `main` as `1967af3` (PR #66); every PR check
+  passed on the identical tree, and the tag is an ancestor of `origin/main`.
+- The tag-triggered release workflow ([run
+  48466394563](https://github.com/0xnicholas/tokencamp-tools/actions/runs/48466394563))
+  is green: the four target builds and their `--version` checks, the full
+  four-archive set with `.sha256` files, `SHA256SUMS`, and `install.sh`, the
+  size/latency gates, and the publish job (release notes extracted from
+  `## [0.2.0]`).
 - SMOKE-01/02 remain blocked (no real tokencamp API key; the Base URL is not
-  provisioned); the release manager must explicitly accept the two blocked
-  rows per the issue #46 re-acceptance clause when signing.
+  provisioned); the release manager accepts both blocked rows per the issue
+  #46 re-acceptance clause below.
 - SMOKE-03 remains deferred by SPEC (ops anthropic deployment); it does not
   block `v0.2.0`.
 - The repository has no P0/P1 priority labels; the release manager confirms
@@ -106,14 +105,22 @@ were added.
 
 ### Release sign-off
 
-Pending: the release manager signs the `v0.2.0` block after merging the
-release-prep PR, accepting or discharging the blocked SMOKE-01/02 rows per
-the #46 re-acceptance clause, and the tag-triggered workflow completes
-green.
+Signed by the release manager for `v0.2.0` after explicitly accepting the
+blocked SMOKE-01/02 rows. COMPAT-01..04 and DOC-01..07 are complete; the
+release-time checks are enforced by the tag-triggered workflow, and no open
+P0/P1 remains.
 
 | Role | Name | Date | Tag |
 | --- | --- | --- | --- |
-| Release manager | — | — | v0.2.0 |
+| Release manager | 0xnicholas | 2026-12-10 | v0.2.0 |
+
+### Release result
+
+- Tag: `v0.2.0` at `1967af3` (merge commit of PR #66).
+- Workflow: [run 48466394563](https://github.com/0xnicholas/tokencamp-tools/actions/runs/48466394563) — `verify`, all four target `build` jobs, and `publish` succeeded.
+- Release: [tcamp 0.2.0](https://github.com/0xnicholas/tokencamp-tools/releases/tag/v0.2.0); normal release (not a prerelease), notes extracted from `## [0.2.0]`.
+- Assets: four `.tar.gz` targets, four `.sha256` files, `SHA256SUMS`, and `install.sh`; `shasum -a 256 -c SHA256SUMS` passed; every archive contains only `tcamp` and `LICENSE`; the x86_64 macOS binary reports `tcamp 0.2.0`.
+- Note: the `main` push CI `test (macos-15)` job was cancelled by GitHub runner capacity; the identical tree passed that job in PR #66, and the tag workflow's `verify` and all four builds succeeded.
 
 ## v0.1.0
 
